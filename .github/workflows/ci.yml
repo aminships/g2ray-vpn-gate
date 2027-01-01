@@ -21,10 +21,18 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
 
-      - name: Install ShellCheck
+      - name: Install ShellCheck and unzip
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck
+          sudo apt-get install -y shellcheck unzip
+
+      - name: Install Xray
+        run: |
+          curl -fsSL -o /tmp/xray.zip \
+            "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip"
+          unzip -q /tmp/xray.zip -d /tmp/xray
+          sudo install -m 0755 /tmp/xray/xray /usr/local/bin/xray
+          xray version
 
       - name: Run linters
         run: make lint

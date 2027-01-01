@@ -252,7 +252,8 @@ class Tcp443EngineTests(unittest.TestCase):
         }
         from vpnslots.state import write_json
         write_json(self.slot.current_json, write_current)
-        with mock.patch.object(self.engine, "ensure_socks", return_value=True), \
+        with mock.patch.object(self.engine.ns, "up"), \
+             mock.patch.object(self.engine, "ensure_socks", return_value=True), \
              mock.patch.object(self.engine, "current", return_value=write_current), \
              mock.patch.object(self.engine, "health", return_value=(True, "ok")), \
              mock.patch.object(self.engine, "_maybe_challenger") as challenger, \
