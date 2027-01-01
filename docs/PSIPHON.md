@@ -1,57 +1,60 @@
-# Psiphon integration spike
+# Psiphon integration
 
-## Question
+Psiphon is supported as an additional egress provider alongside VPN Gate
+countries.
 
-Can Psiphon be added to the existing VPN Gate country-slot/subscription stack so
-its egresses appear alongside VPN Gate countries with accurate labels?
+## How it works
 
-## Investigation performed
+- The devcontainer installs a checksum-pinned `psiphon-tunnel-core` Linux
+  binary (GPL-3.0) from
+  `Psiphon-Labs/psiphon-tunnel-core-binaries`. If the binary is missing in an
+  existing Codespace, `vpnslots/psiphon.py` downloads the same pinned build,
+  verifies its SHA-256 and stores it under the private state directory.
+- Each configured region runs its own `psiphon-tunnel-core` process with a
+  local SOCKS proxy (`LocalSocksProxyPort`) and a persistent datastore.
+- The config uses the public bootstrap values shipped inside public Psiphon
+  clients: `PropagationChannelId`, `SponsorId`, `RemoteServerListURLs`,
+  `RemoteServerListSignaturePublicKey`, plus the companion server-entry keys.
+  These are public client identifiers, not private user credentials.
+- To avoid unreliable tunnel-core downloads inside Codespaces, the provider
+  fetches the signed public server-list package over HTTPS itself and serves it
+  to the tunnel core over a loopback-only HTTP mirror. The tunnel core still
+  verifies the package signature with the public key before using it.
+- DNS resolution in Codespaces is configured to prefer public alternate
+  resolvers with QName case matching disabled, avoiding failures caused by the
+  systemd-resolved stub rewriting DNS question casing.
+- Every region is verified with a real request through its SOCKS proxy using
+  public geo endpoints (ipinfo.io, ipwho.is, ipapi.co). A region is advertised
+  only when the observed exit country matches the requested region.
+- If the process dies, probe requests fail, or the exit country is wrong, the
+  region fails closed, its links are removed, and the process is restarted with
+  exponential backoff.
 
-- Inspected Psiphon's open-source tunnel core
-  (`Psiphon-Labs/psiphon-tunnel-core`) and its Linux release-candidate binary
-  (`psiphon-tunnel-core-binaries`, downloaded binary build
-  `2026-12-04`, Go 1.26.11). The core is licensed **GPL-3.0**.
-- The console client accepts a JSON configuration file and exposes local HTTP
-  and SOCKS proxies (`LocalHttpProxyPort`, `LocalSocksProxyPort`) with an
-  `EgressRegion` ISO-3166 alpha-2 field. Available regions are a
-  Psiphon-specific subset (roughly 28 regions in current client
-  implementations), not the VPN Gate country list.
-- A minimal local config was tested with the Linux console binary:
+## Default regions
 
-  ```text
-  propagation channel ID is missing from the configuration file
-  ```
+`US,DE,NL,CA,GB,FR,JP,SG,CH,AT,SE` (override with `PSIPHON_REGIONS` or disable
+with `PSIPHON_ENABLED=0`). Regions are allocated persistent slot indices and go
+through the same enhanced stack, public tunnels, IP scanner and subscription
+pipeline as VPN Gate countries.
 
-  Psiphon requires client configuration values issued by Psiphon Inc:
-  `PropagationChannelId`, `SponsorId`, `RemoteServerListURLs`, and
-  `RemoteServerListSignaturePublicKey` (plus optional server lists/provider
-  payloads). These are not part of the open-source repository or VPN Gate API
-  and cannot be derived automatically for a fresh Codespace.
-- Psiphon is **not** a VPN Gate provider: it does not publish per-country
-  OpenVPN configuration files, does not expose a selectable country server list
-  comparable to the VPN Gate API, and its server/region availability can change
-  independently. Treating Psiphon egresses as VPN Gate countries would make
-  country labels and availability unreliable.
+## Labels and links
 
-## Decision
+Every healthy Psiphon region gets all local protocols, all supported public
+tunnels, domain + IP variants, and a dedicated per-egress `srv.us` hostname:
 
-Psiphon is **not enabled** in the automatic Codespace stack or merged into the
-subscription at this time. The spike shows integration is not feasible as a
-zero-configuration, automatically verified feature without:
+```text
+srvus - United States - Psiphon - VLESS-WS-TLS
+srvus - United States - Psiphon - VLESS-WS-TLS-IP
+cloudflared - Germany - Psiphon - VLESS-HTTPUpgrade-TLS
+tunnlgg - Japan - Psiphon - VLESS-XHTTP-TLS-IP
+local - Canada - Psiphon - VLESS-REALITY
+```
 
-1. Psiphon-issued client credentials/configuration supplied by the operator,
-2. a way to enumerate and verify each egress region's actual exit country, and
-3. acceptance of the GPL-3.0 binary/process and Psiphon service terms.
+## Notes and limits
 
-No Psiphon links are generated or advertised, so no link can carry an incorrect
-country label.
-
-## If future integration is desired
-
-If an operator supplies approved Psiphon configuration in the future, the
-integration should be a separate optional provider (disabled by default),
-running one local SOCKS egress per verified region, placing it in the same
-namespace/Xray routing model, verifying actual exit country before advertising,
-and exposing it through the same tunnel/protocol matrix with explicit
-`psiphon` labels. It must remain separate from the VPN Gate country catalog and
-must remove links automatically when verification fails.
+- Psiphon local SOCKS does not forward UDP, so UDP DNS checks are relaxed for
+  Psiphon egresses; TCP-based links and protocols work normally.
+- Psiphon is a separate provider from VPN Gate and keeps its own title in
+  labels (`Psiphon`) so country/egress attribution is never ambiguous.
+- `psiphon-tunnel-core` is GPL-3.0 software; see its upstream repository and
+  license for source/attribution.

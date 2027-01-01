@@ -66,7 +66,7 @@ def ensure_credentials(slot: SlotConfig) -> dict[str, str]:
         path_file = slot.state_dir / "wspath"
         wspath = read_secret(path_file)
         if not valid_wspath(wspath):
-            wspath = new_wspath(f"vless-{slot.country.lower()}")
+            wspath = new_wspath(f"vless-{slot.node_slug}")
             write_text(path_file, wspath)
         os.chmod(path_file, 0o600)
         values["wspath"] = wspath
@@ -117,7 +117,7 @@ def make_link(slot: SlotConfig, hostname: str | None = None) -> str:
     return (
         f"vless://{creds['uuid']}@{host}:443?encryption=none&security=tls"
         f"&sni={host}&alpn=http%2F1.1&fp=chrome&type=ws&host={host}"
-        f"&path=%2F{path}#{quote_label(make_label('srvus', slot.country, 'legacy-ws', country=slot.country_name or None))}"
+        f"&path=%2F{path}#{quote_label(make_label('srvus', slot.country, 'legacy-ws', country=slot.country_name or None, egress=slot.egress_label))}"
     )
 
 
@@ -159,8 +159,8 @@ def xray_config(slots: Iterable[SlotConfig]) -> dict:
     rules = []
     for slot in slots:
         creds = ensure_credentials(slot)
-        tag_in = f"slot-{slot.country.lower()}-in"
-        tag_out = f"slot-{slot.country.lower()}-socks"
+        tag_in = f"slot-{slot.node_slug}-in"
+        tag_out = f"slot-{slot.node_slug}-socks"
         inbounds.append({
             "tag": tag_in,
             "listen": "127.0.0.1",
@@ -179,7 +179,10 @@ def xray_config(slots: Iterable[SlotConfig]) -> dict:
             "tag": tag_out,
             "protocol": "socks",
             "settings": {
-                "servers": [{"address": slot.ns_ip, "port": slot.socks_port}],
+                "servers": [{
+                    "address": slot.socks_host or slot.ns_ip,
+                    "port": slot.socks_port,
+                }],
             },
         })
         rules.append({
@@ -350,7 +353,7 @@ def stop_tunnel(slot: SlotConfig) -> None:
 
 
 def start_tunnels(slots: list[SlotConfig]) -> dict[str, int]:
-    return {slot.country: start_tunnel(slot) for slot in slots}
+    return {slot.node_key: start_tunnel(slot) for slot in slots}
 
 
 def stop_tunnels(slots: list[SlotConfig]) -> None:
@@ -363,11 +366,11 @@ def wait_hostnames(slots: list[SlotConfig], timeout: int = 60) -> dict[str, str]
     result: dict[str, str] = {}
     while time.time() < deadline and len(result) < len(slots):
         for slot in slots:
-            if slot.country in result:
+            if slot.node_key in result:
                 continue
             host = read_hostname(slot)
             if host:
-                result[slot.country] = host
+                result[slot.node_key] = host
         time.sleep(1)
     return result
 
@@ -430,7 +433,7 @@ def ensure_ready(slots: list[SlotConfig], root: Path = STATE_ROOT) -> dict:
     os.chmod(root, 0o700)
     with file_lock(root / ".ingress.lock"):
         path, changed = _ensure_ingress(slots, root)
-        tunnels = {slot.country: start_tunnel(slot) for slot in slots}
+        tunnels = {slot.node_key: start_tunnel(slot) for slot in slots}
     return {
         "xray": str(path),
         "config_changed": changed,
@@ -444,6 +447,8 @@ def status(slots: list[SlotConfig]) -> list[dict]:
         status = read_dict(slot.status_json)
         out.append({
             "country": slot.country,
+            "node": slot.node_key,
+            "provider": slot.provider,
             "state": status.get("state", "UNKNOWN"),
             "reason": status.get("reason", ""),
             "relay": status.get("relay", ""),

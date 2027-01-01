@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import direct, enhanced, gateway, ipscan, links, public_health
+from . import direct, enhanced, gateway, ipscan, links, providers, psiphon, public_health, riseup
 from .catalog import CatalogClient, country_name
 from .config import DEFAULT_STATE_ROOT, DEFAULT_WORKSPACE, SlotConfig, make_slot
 from .engine import SlotEngine
@@ -67,7 +67,10 @@ class DynamicSlots:
         self.state_root = Path(state_root)
         self.workspace = Path(workspace)
         self.client = client or CatalogClient(state_root=self.state_root)
+        self.riseup_catalog = riseup.RiseupCatalog(self.state_root)
+        self.include_providers = bool((slot_options or {}).get("include_providers", True))
         options = dict(slot_options or {})
+        options.pop("include_providers", None)
         options.setdefault("state_root", self.state_root)
         options.setdefault("workspace", self.workspace)
         self.slot_options = options
@@ -95,13 +98,31 @@ class DynamicSlots:
             if isinstance(value, dict) and int(value.get("candidate_count") or 0) > 0
         )
         current = {code: self._make_slot(code) for code in codes}
-        return [current[code] for code in codes], True
+        if self.include_providers:
+            try:
+                provider_slots = providers.discover_provider_slots(
+                    self.state_root,
+                    slot_options=self.slot_options,
+                    riseup_catalog=self.riseup_catalog,
+                    log=_log,
+                )
+                for slot in provider_slots:
+                    current[slot.node_key] = slot
+            except Exception as exc:  # noqa: BLE001
+                _log(f"[supervisor] provider discovery failed: {exc}")
+        return [current[key] for key in sorted(current)], True
 
 
 def _start_engine(
     slot: SlotConfig, fetcher=None,
-) -> tuple[SlotEngine, threading.Event, threading.Thread]:
-    engine = SlotEngine(slot, log=_log, fetcher=fetcher)
+) -> tuple[object, threading.Event, threading.Thread]:
+    if getattr(slot, "provider", "vpn-gate") == "psiphon":
+        engine = psiphon.PsiphonEngine(slot, log=_log)
+    else:
+        verifier = riseup.verify_exit if getattr(slot, "provider", "vpn-gate") == "riseup" else None
+        engine = SlotEngine(
+            slot, log=_log, fetcher=fetcher, exit_verifier=verifier,
+        )
     stop_event = threading.Event()
     thread = threading.Thread(
         target=engine.loop,
@@ -113,21 +134,24 @@ def _start_engine(
     return engine, stop_event, thread
 
 
-def _stop_engine(slot: SlotConfig, engine: SlotEngine, stop_event: threading.Event,
+def _stop_engine(slot: SlotConfig, engine, stop_event: threading.Event,
                  thread: threading.Thread | None) -> None:
     stop_event.set()
     try:
         gateway.stop_tunnel(slot)
     except Exception as exc:  # noqa: BLE001
-        _log(f"[{slot.country}] stop tunnel during retirement failed: {exc}")
+        _log(f"[{slot.node_key}] stop tunnel during retirement failed: {exc}")
     try:
-        engine.stop_openvpn()
-        engine.stop_socks()
-        engine.ns.down()
-        engine.clear_current()
-        engine.set_state("STOPPED", reason="country unavailable in catalog")
+        if slot.provider == "psiphon" and hasattr(engine, "stop"):
+            engine.stop()
+        else:
+            engine.stop_openvpn()
+            engine.stop_socks()
+            engine.ns.down()
+            engine.clear_current()
+            engine.set_state("STOPPED", reason="country unavailable in catalog")
     except Exception as exc:  # noqa: BLE001
-        _log(f"[{slot.country}] retirement cleanup failed: {exc}")
+        _log(f"[{slot.node_key}] retirement cleanup failed: {exc}")
     if thread is not None and thread.is_alive():
         thread.join(timeout=1.0)
 
@@ -167,14 +191,20 @@ def run_daemon(
 
     _ensure_once(workspace, list(active_slots), root, scan_ips=True)
 
+    def _slot_key(slot) -> str:
+        return getattr(slot, "node_key", str(getattr(slot, "country", "")).upper())
+
     def _engine_fetcher(slot: SlotConfig):
-        if dynamic is None:
+        provider = getattr(slot, "provider", "vpn-gate")
+        if provider == "riseup":
+            return lambda: dynamic.riseup_catalog.candidates_for(slot.country)
+        if dynamic is None or provider != "vpn-gate":
             return None
         return lambda: dynamic.client.candidates_for(slot.country)
 
-    engines: dict[str, tuple[SlotEngine, threading.Event, threading.Thread]] = {}
+    engines: dict[str, tuple[object, threading.Event, threading.Thread]] = {}
     for slot in list(active_slots):
-        engines[slot.country] = _start_engine(slot, _engine_fetcher(slot))
+        engines[_slot_key(slot)] = _start_engine(slot, _engine_fetcher(slot))
 
     health_thread = threading.Thread(
         target=public_health.run_loop,
@@ -192,7 +222,7 @@ def run_daemon(
         daemon=True,
     )
     ip_thread.start()
-    _log(f"[supervisor] daemon started for {', '.join(s.country for s in active_slots)}")
+    _log("[supervisor] daemon started for " + ', '.join(_slot_key(s) for s in active_slots))
 
     now_monotonic = time.monotonic()
     next_ensure = now_monotonic + interval
@@ -208,28 +238,28 @@ def run_daemon(
             next_catalog = now + catalog_every
             try:
                 desired, _ = dynamic.refresh()
-                desired_by_code = {slot.country: slot for slot in desired}
-                current_by_code = {slot.country: slot for slot in active_slots}
+                desired_by_key = {slot.node_key: slot for slot in desired}
+                current_by_key = {slot.node_key: slot for slot in active_slots}
                 removed = [
-                    code for code in current_by_code
-                    if code not in desired_by_code
+                    key for key in current_by_key
+                    if key not in desired_by_key
                 ]
                 added = [
-                    code for code in desired_by_code
-                    if code not in current_by_code
+                    key for key in desired_by_key
+                    if key not in current_by_key
                 ]
                 if removed or added:
-                    for code in removed:
-                        entry = engines.pop(code, None)
+                    for key in removed:
+                        entry = engines.pop(key, None)
                         if entry is not None:
                             engine, ev, thread = entry
                             _stop_engine(
-                                current_by_code[code], engine, ev, thread,
+                                current_by_key[key], engine, ev, thread,
                             )
                     active_slots[:] = desired
-                    for code in added:
-                        slot = desired_by_code[code]
-                        engines[code] = _start_engine(
+                    for key in added:
+                        slot = desired_by_key[key]
+                        engines[key] = _start_engine(
                             slot, _engine_fetcher(slot),
                         )
                     _log(

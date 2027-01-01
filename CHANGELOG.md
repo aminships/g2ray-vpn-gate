@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (Psiphon + Riseup egress)
+
+- Psiphon provider (`psiphon.py`) with pinned GPL-3.0 tunnel-core binary in the
+  devcontainer, public client bootstrap config, loopback signed server-list
+  mirror, DNS-resolver workaround, per-region SOCKS engine, real exit-country
+  verification and exponential failure recovery.
+- Riseup provider (`riseup.py`) using the public anonymous EIP/cert/CA API,
+  grouped country gateways, existing isolated OpenVPN/SlotEngine probing, and
+  real exit-country verification with transient-vs-mismatch ban handling.
+- Provider nodes (`psiphon-*`, `riseup-*`) integrated into enhanced inbounds,
+  nginx public paths, per-egress srv.us hostnames, domain+IP links, metadata and
+  subscriptions with labels including tunnel + full country + provider +
+  protocol (+ `-IP`).
+- High-index enhanced port range (16000+) with collision checks avoiding the
+  public proxy ports 11500-11502.
+- Multi-endpoint SOCKS geo verification (`geo.py`) with endpoint fallback.
+
 ### Added (dynamic multi-country + IP links)
 
 - Dynamic VPN Gate country catalog: every country currently available in the
@@ -27,8 +44,8 @@ All notable changes to this project are documented here. The format follows
   views, provider files and `ALL-LINKS.txt`, with existing tokens/URLs stable.
 - Provider provisioning exponential backoff for transient failures (e.g.
   cloudflared HTTP 429).
-- Psiphon feasibility spike documented in `docs/PSIPHON.md` (GPL-3.0 core
-  requires Psiphon-issued credentials; not enabled or mislabeled).
+- Psiphon and Riseup public providers implemented and documented in
+  `docs/PSIPHON.md` and `docs/RISEUP.md` (superseding the initial spike).
 - Repository renamed to `g2ray-vpn-gate`; docs, README, descriptions and
   structure cleaned up.
 

@@ -166,6 +166,7 @@ class AllocationTests(unittest.TestCase):
             )
             dynamic = daemon.DynamicSlots(
                 root, ws, client=client,
+                slot_options={"include_providers": False},
             )
             slots1, _ = dynamic.refresh()
             self.assertEqual([s.country for s in slots1], ["JP", "TH"])

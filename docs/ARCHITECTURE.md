@@ -175,12 +175,31 @@ HEALTHY -> DEGRADED -> (cached failover | PROBING)
 - `BANNED` expires after TTL; local faults are never banned.
 - `FAIL_CLOSED` is explicit when no relay passes.
 
-## Psiphon
+## Psiphon and Riseup egress providers
 
-See [PSIPHON.md](PSIPHON.md) for the spike evidence and decision. Psiphon's
-tunnel core is GPL-3.0 and requires Psiphon-issued client configuration values
-that are not available automatically; it is not treated as a VPN Gate country
-and no misleading links are advertised.
+- **Psiphon** (`psiphon.py`): one `psiphon-tunnel-core` process per configured
+  region, unique local SOCKS ports, public client bootstrap constants,
+  loopback mirror for the signed server list, DNS resolver workaround, and
+  real exit-country verification (with backup geo endpoints) before publishing.
+  Regions are provider nodes (`psiphon-us`, etc.) with their own slot indices,
+  credentials, tunnels, enhanced inbounds and subscription entries. Failed
+  regions fail closed/remove links and restart with backoff.
+- **Riseup** (`riseup.py`): fetches the public anonymous EIP/cert/CA API,
+  groups gateways by published country location, builds OpenVPN profiles and
+  runs them through the existing isolated SlotEngine with real exit-country
+  verification after health/throughput probing. Mismatched exits are banned;
+  transient verifier failures fail closed without banning.
+- **Provider nodes** use unique node keys (`PSIPHON-US`, `RISEUP-FR`) in
+  enhanced credentials, ports, tags, nginx paths, metadata and labels, so a
+  provider egress in the same country as a VPN Gate slot never collides.
+- **Labels** include tunnel + full country + provider + protocol (+ `-IP`):
+  `srvus - United States - Psiphon - VLESS-WS-TLS`,
+  `srvus - France - Riseup - VLESS-WS-TLS-IP`.
+- **High-index ports:** enhanced loopback ports use the legacy range for
+  indices 0–9 and a higher non-colliding range (16000+) for provider/large
+  indices, with a startup collision check against the public nginx ports.
+- Psiphon local SOCKS is TCP-only; UDP DNS checks are relaxed for Psiphon
+  links while TCP protocols, tunnels and IP variants are verified end-to-end.
 
 ## Trust model
 

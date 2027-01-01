@@ -48,7 +48,10 @@ ENHANCED_SCHEMA = "enhanced-links-v1"
 ENHANCED_LINKS_NAME = "ENHANCED-LINKS.txt"
 ENHANCED_LINKS_JSON_NAME = "ENHANCED-LINKS.json"
 ENHANCED_BASE_PORT = 11400
+ENHANCED_HIGH_BASE_PORT = 16000
+ENHANCED_LOW_INDEX_MAX = 9
 ENHANCED_TEST_PORT_OFFSET = 2000
+PROXY_RESERVED_PORTS = frozenset({11500, 11501, 11502})
 DEFAULT_REALITY_SNI = "www.microsoft.com"
 DEFAULT_REALITY_DEST_PORT = 443
 VARIANTS = (
@@ -177,7 +180,7 @@ def ensure_credentials(root: Path, slots: list[SlotConfig]) -> dict:
         current = read_dict(paths["credentials"])
         updated = dict(current)
         changed = not paths["credentials"].exists()
-        wanted = ["direct"] + [slot.country for slot in slots]
+        wanted = ["direct"] + [slot.node_key for slot in slots]
         for node in wanted:
             entry = current.get(node)
             if not isinstance(entry, dict):
@@ -435,7 +438,7 @@ def ensure_reality(root: Path, *, sni: str | None = None, dest: str | None = Non
 
 # --------------------------------------------------------------------- config
 def target_nodes(slots: list[SlotConfig]) -> list[tuple[str, SlotConfig | None]]:
-    return [("direct", None)] + [(slot.country.upper(), slot) for slot in slots]
+    return [("direct", None)] + [(slot.node_key, slot) for slot in slots]
 
 
 def port_base(slots: list[SlotConfig]) -> int:
@@ -447,7 +450,7 @@ def _node_index(node: str, slots: list[SlotConfig]) -> int:
     if node == "direct":
         return 0
     for slot in slots:
-        if slot.country.upper() == node.upper():
+        if slot.node_key == node.upper():
             index = getattr(slot, "index", 0)
             if isinstance(index, int) and not isinstance(index, bool) and index > 0:
                 return index
@@ -456,7 +459,20 @@ def _node_index(node: str, slots: list[SlotConfig]) -> int:
 
 
 def variant_port(node: str, variant: str, slots: list[SlotConfig]) -> int:
-    return port_base(slots) + _node_index(node, slots) * 10 + VARIANT_INDEX[variant]
+    index = _node_index(node, slots)
+    offset = ENHANCED_TEST_PORT_OFFSET if any(
+        bool(getattr(slot, "test_mode", False)) for slot in slots
+    ) else 0
+    if index <= ENHANCED_LOW_INDEX_MAX:
+        return (
+            ENHANCED_BASE_PORT + offset
+            + index * 10 + VARIANT_INDEX[variant]
+        )
+    return (
+        ENHANCED_HIGH_BASE_PORT + offset
+        + (index - (ENHANCED_LOW_INDEX_MAX + 1)) * 10
+        + VARIANT_INDEX[variant]
+    )
 
 
 def port_map(slots: list[SlotConfig], variants: list[str]) -> dict:
@@ -599,13 +615,13 @@ def build_server_config(
             inbounds.append(inbound)
             slot_inbounds.append(inbound)
             slot_tags.append(inbound["tag"])
-        outbound_tag = f"slot-{slot.country.lower()}-socks"
+        outbound_tag = f"slot-{slot.node_slug}-socks"
         outbounds.append({
             "tag": outbound_tag,
             "protocol": "socks",
             "settings": {
                 "servers": [{
-                    "address": slot.ns_ip,
+                    "address": slot.socks_host or slot.ns_ip,
                     "port": slot.socks_port,
                 }]
             },
@@ -1177,7 +1193,7 @@ def write_enhanced_links(
 
     node_rows: list[dict] = []
     ready_nodes: list[tuple[str, dict, dict]] = []
-    slot_by_node = {slot.country.upper(): slot for slot in slots}
+    slot_by_node = {slot.node_key: slot for slot in slots}
 
     def _country_for(node: str) -> str:
         if node == "direct":
@@ -1186,6 +1202,12 @@ def write_enhanced_links(
         if slot is not None and getattr(slot, "country_name", ""):
             return slot.country_name
         return country_name(node)
+
+    def _egress_for(node: str) -> str:
+        slot = slot_by_node.get(node.upper())
+        if slot is not None:
+            return getattr(slot, "egress_label", "")
+        return ""
 
     for node, slot in target_nodes(slots):
         if slot is not None and not _slot_healthy(slot):
@@ -1213,6 +1235,7 @@ def write_enhanced_links(
             try:
                 local_label = make_label(
                     "local", node, variant, country=_country_for(node),
+                    egress=_egress_for(node),
                 )
                 uri, security = _local_uri(
                     variant, entry["uuid"], node_paths, port, reality_info,
@@ -1248,6 +1271,7 @@ def write_enhanced_links(
                 host = _server_name(cloud_routes[variant])
                 cdn_label = make_label(
                     "cloudflared", node, variant, country=_country_for(node),
+                    egress=_egress_for(node),
                 )
                 try:
                     cdn_uri, cdn_security = _cdn_uri(
@@ -1344,6 +1368,7 @@ def write_enhanced_links(
             for node, entry, node_paths in ready_nodes:
                 label = make_label(
                     provider, node, variant, country=_country_for(node),
+                    egress=_egress_for(node),
                 )
                 try:
                     uri, security = _cdn_uri(
@@ -1376,7 +1401,7 @@ def write_enhanced_links(
                     ip_value = mapping["ip"]
                     ip_label = make_label(
                         provider, node, variant, country=_country_for(node),
-                        ip=True,
+                        ip=True, egress=_egress_for(node),
                     )
                     try:
                         ip_uri, ip_security = _cdn_uri(
@@ -1534,6 +1559,15 @@ def render_enhanced(
             )
 
         config = build(variants)
+        ports = [
+            int(ib.get("port") or 0)
+            for ib in config.get("inbounds", [])
+            if isinstance(ib, dict)
+        ]
+        if len(ports) != len(set(ports)) or any(
+            p in PROXY_RESERVED_PORTS for p in ports
+        ):
+            raise RuntimeError("enhanced inbound port collision detected")
         ok, output = _test_config(config, root)
         if not ok and "reality" in variants:
             reason = _sanitize_reason(output)
@@ -1910,7 +1944,7 @@ def status_enhanced(
             os.environ.get("VPN_SLOT_TCP443_POLICY")
         ),
         "tcp443_policies": {
-            slot.country: slot.tcp443_policy for slot in slots
+            slot.node_key: slot.tcp443_policy for slot in slots
         },
     }
 
@@ -1949,7 +1983,7 @@ def _verify_routing(config: dict, slots: list[SlotConfig], variants: list[str]) 
     direct_tags = {f"enh-direct-{v}" for v in variants}
     slot_outbounds: dict[str, str] = {}
     for slot in slots:
-        tag = f"slot-{slot.country.lower()}-socks"
+        tag = f"slot-{slot.node_slug}-socks"
         outbound = outbound_by_tag.get(tag)
         if not isinstance(outbound, dict):
             return False, f"missing outbound {tag}"
@@ -1958,9 +1992,10 @@ def _verify_routing(config: dict, slots: list[SlotConfig], variants: list[str]) 
         if not isinstance(servers, list) or not servers:
             return False, f"{tag} has no servers"
         server = servers[0] if isinstance(servers[0], dict) else {}
-        if server.get("address") != slot.ns_ip or server.get("port") != slot.socks_port:
-            return False, f"{tag} does not target {slot.ns_ip}:{slot.socks_port}"
-        slot_outbounds[slot.country.upper()] = tag
+        expected_host = slot.socks_host or slot.ns_ip
+        if server.get("address") != expected_host or server.get("port") != slot.socks_port:
+            return False, f"{tag} does not target {expected_host}:{slot.socks_port}"
+        slot_outbounds[slot.node_key] = tag
     seen_tags = set()
     for inbound in inbounds:
         if not isinstance(inbound, dict):
@@ -1990,9 +2025,9 @@ def _verify_routing(config: dict, slots: list[SlotConfig], variants: list[str]) 
         if routed.get(tag) != "direct-freedom":
             return False, f"direct inbound {tag} is not routed to freedom"
     for slot in slots:
-        expected = slot_outbounds[slot.country.upper()]
+        expected = slot_outbounds[slot.node_key]
         for variant in variants:
-            tag = f"enh-{slot.country.lower()}-{variant}"
+            tag = f"enh-{slot.node_slug}-{variant}"
             if tag not in seen_tags:
                 return False, f"missing slot inbound {tag}"
             if routed.get(tag) != expected:

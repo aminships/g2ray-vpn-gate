@@ -107,7 +107,7 @@ fi
 
 # Establish the direct node, ingress, tunnels and initial links immediately.
 # Failures are logged and retried by the supervision chain.
-if ! timeout 60 python3 -m vpnslots \
+if ! timeout 180 python3 -m vpnslots \
   --countries "$COUNTRIES" \
   --state-root "$STATE_ROOT" \
   --workspace "$WORKSPACE" ensure 7>&-; then

@@ -175,6 +175,8 @@ def check_slot(slot: SlotConfig, *, offset: int = 0) -> dict:
     host = read_hostname(slot)
     result = {
         "country": slot.country,
+        "provider": getattr(slot, "provider", "vpn-gate"),
+        "node": getattr(slot, "node_key", slot.country),
         "hostname_resolves": False,
         "socks_exit": "",
         "exit_country": "",
@@ -234,44 +236,64 @@ def check_slot(slot: SlotConfig, *, offset: int = 0) -> dict:
                 result["socks_exit"] = curl.stdout.strip()
             else:
                 result["error"] = (curl.stderr or "socks request failed").strip()[:160]
-            for _ in range(3):
-                info = _socks_curl(socks_port, "https://ipinfo.io/json", timeout=25)
-                if info.returncode == 0:
-                    try:
-                        payload = json.loads(info.stdout)
-                        result["socks_exit"] = payload.get("ip", result["socks_exit"])
-                        result["exit_country"] = str(payload.get("country", "")).upper()
-                    except ValueError:
-                        pass
+            geo_endpoints = (
+                ("https://ipinfo.io/json", "country"),
+                ("https://ipwho.is/", "country_code"),
+                ("https://ipapi.co/json/", "country_code"),
+            )
+            for url, country_key in geo_endpoints:
+                for _ in range(2):
+                    info = _socks_curl(socks_port, url, timeout=25)
+                    if info.returncode == 0:
+                        try:
+                            payload = json.loads(info.stdout)
+                            if not isinstance(payload, dict):
+                                raise ValueError("not object")
+                            ip_value = payload.get("ip") or payload.get("query")
+                            country_value = payload.get(country_key)
+                            if ip_value:
+                                result["socks_exit"] = str(ip_value)
+                            if country_value and len(str(country_value)) == 2:
+                                result["exit_country"] = str(country_value).upper()
+                        except ValueError:
+                            pass
+                    if result["exit_country"]:
+                        break
+                    time.sleep(0.5)
                 if result["exit_country"]:
                     break
-                time.sleep(1)
-            for _ in range(2):
-                speed = _socks_curl(
-                    socks_port,
-                    "https://speed.cloudflare.com/__down?bytes=2000000",
-                    ["-o", "/dev/null",
-                     "-w", "%{time_starttransfer} %{time_total} %{size_download}"],
-                    timeout=30,
-                )
-                if speed.returncode == 0:
-                    parts = speed.stdout.split()
-                    if len(parts) == 3:
-                        ttfb_s = _finite_number(parts[0])
-                        total_s = _finite_number(parts[1], positive=True)
-                        size_s = _finite_number(parts[2])
-                        if ttfb_s is None or total_s is None or size_s is None:
-                            result["error"] = "malformed speed metrics"
-                        else:
-                            result["e2e_ttfb_ms"] = int(ttfb_s * 1000)
-                            result["e2e_bytes"] = int(size_s)
-                            mbps = round(
-                                result["e2e_bytes"] * 8 / total_s / 1_000_000, 2
-                            )
-                            result["e2e_mbps"] = mbps if math.isfinite(mbps) else 0.0
+            for speed_url in (
+                "https://speed.cloudflare.com/__down?bytes=2000000",
+                "https://proof.ovh.net/files/1Mb.dat",
+            ):
+                for _ in range(2):
+                    speed = _socks_curl(
+                        socks_port,
+                        speed_url,
+                        ["-o", "/dev/null",
+                         "-w", "%{time_starttransfer} %{time_total} %{size_download}"],
+                        timeout=30,
+                    )
+                    if speed.returncode == 0:
+                        parts = speed.stdout.split()
+                        if len(parts) == 3:
+                            ttfb_s = _finite_number(parts[0])
+                            total_s = _finite_number(parts[1], positive=True)
+                            size_s = _finite_number(parts[2])
+                            if ttfb_s is None or total_s is None or size_s is None:
+                                result["error"] = "malformed speed metrics"
+                            else:
+                                result["e2e_ttfb_ms"] = int(ttfb_s * 1000)
+                                result["e2e_bytes"] = int(size_s)
+                                mbps = round(
+                                    result["e2e_bytes"] * 8 / total_s / 1_000_000, 2
+                                )
+                                result["e2e_mbps"] = mbps if math.isfinite(mbps) else 0.0
+                    if result["e2e_bytes"] >= 500_000:
+                        break
+                    time.sleep(1)
                 if result["e2e_bytes"] >= 500_000:
                     break
-                time.sleep(1)
             for _ in range(3):
                 if _dns_query(dns_port):
                     result["dns_udp"] = True
@@ -368,6 +390,8 @@ def run_live(slots: list[SlotConfig], out: Path | None = None) -> dict:
             status = read_dict(slot.status_json)
             row = {
                 "country": slot.country,
+                "provider": getattr(slot, "provider", "vpn-gate"),
+                "node": getattr(slot, "node_key", slot.country),
                 "skipped": True,
                 "reason": str(status.get("reason") or status.get("state") or "unhealthy"),
                 "hostname_resolves": False,
@@ -421,6 +445,8 @@ def verify_live(
             status = read_dict(slot.status_json)
             row = {
                 "country": slot.country,
+                "provider": getattr(slot, "provider", "vpn-gate"),
+                "node": getattr(slot, "node_key", slot.country),
                 "skipped": True,
                 "reason": str(status.get("reason") or status.get("state") or "unhealthy"),
                 "hostname_resolves": False,
@@ -453,7 +479,8 @@ def verify_live(
               f"e2e={row['e2e_mbps']}Mbps/{row['e2e_ttfb_ms']}ms {row['error']}",
               flush=True)
     slots_ok = all(
-        row["hostname_resolves"] and row["socks_exit"] and row["dns_udp"]
+        row["hostname_resolves"] and row["socks_exit"]
+        and (row["dns_udp"] or row.get("provider") == "psiphon")
         and row["exit_matches_country"] and row["e2e_bytes"] >= 500_000
         for row in rows if not row.get("skipped")
     )

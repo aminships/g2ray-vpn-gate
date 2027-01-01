@@ -144,13 +144,33 @@ SUB_ROTATE=all make enhanced-subscription-url
 - When a provider host rotates, the old hostname disappears from artifacts and
   the IP scanner prunes its mapping on the next cycle.
 
-## Psiphon
+## Psiphon and Riseup providers
 
-See [PSIPHON.md](PSIPHON.md). The spike confirmed `psiphon-tunnel-core` is
-GPL-3.0 and requires Psiphon-issued configuration values
-(`PropagationChannelId`, `SponsorId`, `RemoteServerListURLs`,
-`RemoteServerListSignaturePublicKey`) that are not available automatically.
-It is therefore not enabled and no links are advertised.
+- **Psiphon** (`PSIPHON_ENABLED=1`, default): starts one tunnel-core process
+  per `PSIPHON_REGIONS` entry, uses a local loopback mirror of the signed
+  public server list, verifies each region's real exit country, and removes
+  links/restarts failed regions with exponential backoff. Binary is installed
+  in the image (checksum-pinned) and also auto-downloaded/verified if missing.
+  See [PSIPHON.md](PSIPHON.md).
+- **Riseup** (`RISEUP_ENABLED=1`, default): fetches public anonymous
+  `eip-service.json`, client cert/key and CA into
+  `<state_root>/providers/riseup/`, groups gateways by location country, and
+  probes/promotes them with the isolated SlotEngine plus real exit-country
+  verification. See [RISEUP.md](RISEUP.md).
+- Both providers expose healthy egresses as provider nodes through the same
+  protocols, tunnels, domain/IP links, per-egress `srv.us` hostnames and
+  subscription views, with labels containing tunnel + full country + provider
+  + protocol.
+- Provider node keys are separate from country codes (`psiphon-us`,
+  `riseup-fr`), so VPN Gate, Psiphon and Riseup can coexist for the same
+  country without port/credential/label collisions.
+- Check provider state with:
+
+  ```bash
+  for f in /var/lib/vpn-slots/psiphon-*/status.json /var/lib/vpn-slots/riseup-*/status.json; do
+    jq -c '{node,state,reason}' "$f"
+  done
+  ```
 
 ## Verification and testing
 

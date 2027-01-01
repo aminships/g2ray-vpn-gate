@@ -193,16 +193,17 @@ def check_secret_hygiene(slots: list[SlotConfig], repo: Path) -> Check:
 
 
 def check_fallback(slots: list[SlotConfig]) -> Check:
+    node_keys = [s.node_key for s in slots]
     countries = [s.country for s in slots]
-    if len(set(countries)) != len(countries):
+    if len(set(node_keys)) != len(node_keys):
         return _result(11, "Country policy", "FAIL",
-                       f"duplicate countries in dynamic slot set: {countries}")
+                       f"duplicate node keys in dynamic slot set: {node_keys}")
     if any(s.index < 1 for s in slots):
         return _result(11, "Country policy", "FAIL",
-                       f"invalid slot allocation: {countries}")
+                       f"invalid slot allocation: {node_keys}")
     return _result(11, "Country policy", "PASS",
-                   f"dynamic catalog slots: {countries}",
-                   countries=countries)
+                   f"dynamic slots: {node_keys}",
+                   countries=countries, nodes=node_keys)
 
 
 def check_terms(repo: Path) -> Check:

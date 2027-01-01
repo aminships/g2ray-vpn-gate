@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import direct, enhanced, gateway, ipscan, links, process, public_subscription
+from . import direct, enhanced, gateway, ipscan, links, process, providers, psiphon, public_subscription, riseup
 from .api import fetch_candidates, rank_candidates
 from .catalog import country_name
 from .bans import BanStore
@@ -21,7 +21,7 @@ from .config import (
     make_slot,
     make_slots,
 )
-from .slots import load_allocations
+from .slots import allocate_index, load_allocations, slot_from_key
 from .daemon import run_daemon
 from .engine import SlotEngine
 from .prober import ProbeResult, probe_candidates
@@ -46,29 +46,41 @@ def _slot_kwargs(args) -> dict:
 
 
 def build_slots(args) -> list[SlotConfig]:
-    return make_slots(args.countries, **_slot_kwargs(args))
+    slots = make_slots(args.countries, **_slot_kwargs(args))
+    if _is_auto_countries(args.countries):
+        options = _slot_kwargs(args)
+        options.pop("state_root", None)
+        options.pop("workspace", None)
+        slots.extend(providers.discover_provider_slots(
+            args.state_root,
+            slot_options={**_slot_kwargs(args), **options},
+            log=print,
+        ))
+    return slots
 
 
 def known_slots(args) -> list[SlotConfig]:
-    """All allocated slots (including inactive legacy/retired identities)."""
+    """All allocated slots (including inactive legacy/retired/provider identities)."""
     root = Path(args.state_root)
     allocations = load_allocations(root)
-    codes = set(allocations)
+    keys = set(allocations)
     if root.exists():
         for child in root.iterdir():
-            if child.is_dir() and len(child.name) == 2 and child.name.isalpha():
-                codes.add(child.name.upper())
+            if not child.is_dir():
+                continue
+            name = child.name
+            import re
+            if len(name) == 2 and name.isalpha():
+                keys.add(name.upper())
+            elif re.fullmatch(r"(?:psiphon|riseup)-[a-z]{2}", name):
+                keys.add(name.lower())
     kwargs = _slot_kwargs(args)
     result = []
-    for code in sorted(codes):
-        index = allocations.get(code)
+    for key in sorted(keys):
+        index = allocations.get(key)
         if index is None:
-            continue
-        result.append(make_slot(
-            code, index,
-            country_name_value=country_name(code),
-            **kwargs,
-        ))
+            index = allocate_index(root, key, kwargs.get("tcp443_policy"))
+        result.append(slot_from_key(key, **kwargs))
     return result
 
 
@@ -92,6 +104,8 @@ def cmd_probe(args) -> int:
     slots = build_slots(args)
     all_results = {}
     for slot in slots:
+        if slot.provider != "vpn-gate":
+            continue
         slot.ensure()
         bans = BanStore(slot.banned_json, slot.ban_ttl, slot.max_bans)
         try:
@@ -187,7 +201,7 @@ def cmd_daemon(args) -> int:
 
 
 def cmd_run(args) -> int:
-    slots = build_slots(args)
+    slots = [slot for slot in build_slots(args) if slot.provider == "vpn-gate"]
     engines = [SlotEngine(slot) for slot in slots]
     stop = {"flag": False}
 
@@ -258,14 +272,30 @@ def cmd_stop(args) -> int:
     for name in ("guardian.pid", "supervisor.pid"):
         (args.state_root / name).unlink(missing_ok=True)
 
+    for slot in slots:
+        if slot.provider == "psiphon":
+            try:
+                psiphon.PsiphonEngine(slot, log=lambda *_: None).stop()
+            except Exception:
+                pass
     gateway.stop_tunnels(slots)
     gateway.stop_xray(args.state_root / "xray.json")
     direct.stop_tunnel(args.workspace)
     direct.stop_xray(args.workspace)
     for slot in slots:
-        engine = SlotEngine(slot)
+        if slot.provider == "psiphon":
+            continue
+        engine = SlotEngine(slot, exit_verifier=(
+            riseup.verify_exit if slot.provider == "riseup" else None
+        ))
         engine.stop_openvpn()
         engine.stop_socks()
+        if slot.provider == "riseup":
+            try:
+                engine.ns.down()
+            except Exception:
+                pass
+        engine.clear_current()
         engine.set_state("STOPPED", reason="operator stop")
     links.link_path(args.workspace).unlink(missing_ok=True)
     try:
@@ -394,7 +424,8 @@ def cmd_livecheck(args) -> int:
     from .livecheck import run_live
     payload = run_live(build_slots(args), args.json)
     ok = all(
-        row["hostname_resolves"] and row["socks_exit"] and row["dns_udp"]
+        row["hostname_resolves"] and row["socks_exit"]
+        and (row["dns_udp"] or row.get("provider") == "psiphon")
         and row.get("exit_matches_country")
         for row in payload["slots"] if not row.get("skipped")
     )

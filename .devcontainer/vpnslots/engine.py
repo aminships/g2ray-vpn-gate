@@ -61,9 +61,11 @@ class SlotEngine:
         log: Callable[[str], None] = print,
         fetcher: Callable[[SlotConfig], list[RelayCandidate]] | None = None,
         prober: Callable[..., list[ProbeResult]] | None = None,
+        exit_verifier: Callable[[SlotConfig], tuple[bool, str, str]] | None = None,
     ):
         self.slot = slot
         self.log = log
+        self.exit_verifier = exit_verifier
         self.ns: Netns = slot_netns(slot)
         self.bans = BanStore(slot.banned_json, slot.ban_ttl, slot.max_bans)
         self.fetcher = fetcher or self._fetch
@@ -100,11 +102,22 @@ class SlotEngine:
     def current(self) -> dict:
         return read_dict(self.slot.current_json)
 
-    def _write_current(self, candidate: RelayCandidate, result: ProbeResult) -> None:
+    def _write_current(
+        self,
+        candidate: RelayCandidate,
+        result: ProbeResult,
+        *,
+        exit_ip: str = "",
+        exit_country: str = "",
+    ) -> None:
         record = {
             "country": self.slot.country,
+            "provider": self.slot.provider,
+            "node": self.slot.node_key,
             "hostname": candidate.hostname,
-            "ip": candidate.ip,
+            "ip": exit_ip or candidate.ip,
+            "relay_ip": candidate.ip,
+            "exit_country": exit_country or self.slot.country,
             "remote_port": candidate.remote_port,
             "operator": candidate.operator,
             "protocol": candidate.protocol,
@@ -336,7 +349,39 @@ class SlotEngine:
                                relay=candidate.endpoint)
             self.fail_closed(f"relay unhealthy: {why}")
             return False
-        self._write_current(candidate, result)
+        exit_ip = ""
+        exit_country = self.slot.country
+        if self.exit_verifier is not None:
+            verified, observed_country, observed_ip = False, "", ""
+            for attempt in range(3):
+                try:
+                    verified, observed_country, observed_ip = self.exit_verifier(self.slot)
+                except Exception as exc:  # noqa: BLE001
+                    verified, observed_country, observed_ip = False, "", str(exc)[:120]
+                if verified and observed_country:
+                    break
+                time.sleep(1.5)
+            if not verified or not observed_country:
+                # Transport/probe failure is not proof the gateway is bad;
+                # fail closed without poisoning the relay ban list.
+                self.log(f"[{self.slot.node_key}] exit verification failed: {observed_ip}")
+                self.fail_closed(f"exit verification failed: {observed_ip}")
+                return False
+            if observed_country.upper() != self.slot.country:
+                self.log(
+                    f"[{self.slot.node_key}] exit country mismatch: "
+                    f"{observed_country}"
+                )
+                self.bans.add(candidate.fingerprint, candidate.ip, "health")
+                self.fail_closed(
+                    f"exit country mismatch: {observed_country} != {self.slot.country}"
+                )
+                return False
+            exit_ip = observed_ip
+            exit_country = observed_country
+        self._write_current(
+            candidate, result, exit_ip=exit_ip, exit_country=exit_country,
+        )
         self.champion_since = time.time()
         state = "HEALTHY" if why == "ok" else "DEGRADED"
         detail = why if why == "ok" else (reason + "; " + why if reason else why)
@@ -345,12 +390,13 @@ class SlotEngine:
         self.set_state(state, reason=detail,
                        relay=candidate.endpoint, fingerprint=candidate.fingerprint,
                        score=result.score)
-        self.log(f"[{self.slot.country}] {state} {candidate.endpoint} "
+        self.log(f"[{self.slot.node_key}] {state} {candidate.endpoint} "
                  f"{result.throughput_mbps} Mbps ttfb={result.ttfb_ms}ms ({detail})")
         return True
 
     def fail_closed(self, reason: str) -> None:
-        if not self.failed_at:
+        previous_state = self._status().get("state")
+        if not self.failed_at and previous_state in ("HEALTHY", "DEGRADED"):
             self.failed_at = time.time()
         try:
             self.stop_openvpn()

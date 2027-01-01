@@ -36,4 +36,14 @@ RUN apt-get update \
     && install -m 0755 /usr/local/share/xray/xray /usr/local/bin/xray \
     && rm -rf /tmp/xray.zip /usr/local/share/xray
 
+# Psiphon Tunnel Core (GPL-3.0) for optional Psiphon egress regions.
+# The binary is checksum-pinned; public client bootstrap identifiers live in
+# vpnslots/psiphon.py (see docs/PSIPHON.md for source/license attribution).
+RUN curl -fsSL -o /tmp/psiphon-tunnel-core \
+        "https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/master/linux/psiphon-tunnel-core-x86_64" \
+    && echo "1bc1bffba94284562e3387e45be184ccfc9edbd753da6f9d058d4c9c167e3cfb  /tmp/psiphon-tunnel-core" \
+        | sha256sum -c - \
+    && install -m 0755 /tmp/psiphon-tunnel-core /usr/local/bin/psiphon-tunnel-core \
+    && rm -f /tmp/psiphon-tunnel-core
+
 RUN mkdir -p /var/lib/vpn-slots && chmod 700 /var/lib/vpn-slots

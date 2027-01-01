@@ -450,7 +450,7 @@ def _nginx_config(
 ) -> tuple[bool, str]:
     variants = [v for v in PUBLIC_VARIANTS if v in (meta.get("variants") or [])]
     pmap = meta.get("port_map") if isinstance(meta.get("port_map"), dict) else {}
-    node_names = ["direct"] + [slot.country.upper() for slot in slots]
+    node_names = ["direct"] + [getattr(slot, "node_key", slot.country.upper()) for slot in slots]
     nodes = []
     for node in node_names:
         entry = creds.get(node)

@@ -109,6 +109,32 @@ class SlotConfig:
     workspace: Path = DEFAULT_WORKSPACE
     test_mode: bool = False
     country_name: str = ""
+    provider: str = "vpn-gate"
+    node_id: str = ""
+    provider_label: str = ""
+    socks_host: str = ""
+
+    @property
+    def node_key(self) -> str:
+        return (self.node_id or self.country).upper()
+
+    @property
+    def node_slug(self) -> str:
+        return (self.node_id or self.country).lower()
+
+    @property
+    def egress_label(self) -> str:
+        if self.provider_label:
+            return self.provider_label
+        if self.provider == "psiphon":
+            return "Psiphon"
+        if self.provider == "riseup":
+            return "Riseup"
+        return ""
+
+    @property
+    def is_vpn_gate(self) -> bool:
+        return self.provider == "vpn-gate"
 
     @property
     def state_root(self) -> Path:
@@ -172,7 +198,7 @@ class SlotConfig:
 
     @property
     def ws_path(self) -> str:
-        return f"/vless-{self.country.lower()}"
+        return f"/vless-{self.node_slug}"
 
     def ensure(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -206,10 +232,22 @@ def make_slot(
     workspace: Path | str | None = None,
     tcp443_policy: str | None = None,
     country_name_value: str | None = None,
+    provider: str = "vpn-gate",
+    node_id: str = "",
+    provider_label: str = "",
+    socks_host: str = "",
 ) -> SlotConfig:
     country = str(country).strip().upper()
     if not valid_country_code(country):
         raise ValueError(f"unsupported country code: {country}")
+    provider = str(provider or "vpn-gate").strip().lower()
+    if provider not in ("vpn-gate", "psiphon", "riseup"):
+        raise ValueError(f"unsupported slot provider: {provider}")
+    node_id = str(node_id or "").strip().lower()
+    if node_id:
+        import re
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{1,63}", node_id):
+            raise ValueError(f"invalid node id: {node_id}")
     if not isinstance(index, int) or isinstance(index, bool) or not (1 <= index <= MAX_SLOTS):
         raise ValueError(f"slot index out of range: {index}")
     policy = normalize_tcp443_policy(
@@ -224,11 +262,14 @@ def make_slot(
     subnet, host_ip, ns_ip = _subnet_for(subnet_base, index)
     p_subnet, p_host_ip, p_ns_ip = _subnet_for(probe_subnet_base, index)
     c = country.lower()
-    ns = f"{netns_prefix}-{c}"
+    state_slug = node_id or c
+    # Netns/veth names have a 15-char kernel limit; legacy country slots keep
+    # their existing names while provider slots use short unique index names.
+    ns = f"{netns_prefix}-{c}" if provider == "vpn-gate" else f"{netns_prefix[:4]}-{index}"
     return SlotConfig(
         country=country,
         index=index,
-        state_dir=root / c,
+        state_dir=root / state_slug,
         netns=ns,
         host_veth=f"{ns}-h",
         ns_veth=f"{ns}-n",
@@ -247,6 +288,10 @@ def make_slot(
         workspace=Path(workspace) if workspace else DEFAULT_WORKSPACE,
         tcp443_policy=policy,
         country_name=country_name_value or country_name(country),
+        provider=provider,
+        node_id=node_id,
+        provider_label=provider_label,
+        socks_host=socks_host,
     )
 
 

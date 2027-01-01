@@ -80,7 +80,7 @@ class LivecheckTests(unittest.TestCase):
                     livecheck, "_start_client", return_value=(fake_proc, False)
                 ), mock.patch.object(
                     livecheck, "_socks_curl",
-                    side_effect=[ipify, ipinfo, speed, speed],
+                    side_effect=[ipify, ipinfo, speed, speed, speed, speed],
                 ), mock.patch.object(
                     livecheck, "_dns_query", return_value=False
                 ), mock.patch.object(livecheck, "_stop_client"):

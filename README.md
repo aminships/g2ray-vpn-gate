@@ -35,9 +35,12 @@ maintains domain + IP subscription links automatically.
 - **Automatic recovery.** Guardian, supervisor, daemon, provider health probes,
   exponential provider backoff, clean-IP health/failover, relay failover, and a
   cron guard keep the stack alive across process death and transient outages.
-- **Psiphon investigation.** A feasibility spike was performed; see
-  [docs/PSIPHON.md](docs/PSIPHON.md). Psiphon requires Psiphon-issued client
-  configuration credentials and is not merged as a mislabeled VPN Gate country.
+- **Psiphon and Riseup egress providers.** Psiphon runs one process per
+  verified region using public client bootstrap values and a loopback server
+  list mirror; Riseup uses its public anonymous EIP/certificate API through the
+  existing isolated OpenVPN namespace engine. Both publish verified egresses
+  through the same protocols, tunnels, labels, IP variants and subscriptions.
+  See [docs/PSIPHON.md](docs/PSIPHON.md) and [docs/RISEUP.md](docs/RISEUP.md).
 
 ## Nodes and labels
 
@@ -45,6 +48,8 @@ maintains domain + IP subscription links automatically.
 | --- | --- | --- |
 | Direct | Codespace datacenter (`freedom` outbound) | Dedicated `srv.us` hostname + shared ingress |
 | Each VPN Gate country | Isolated namespace → OpenVPN → relay in that country | Shared `srv.us` subscription + dedicated per-country `srv.us` hostname |
+| Each verified Psiphon region | Local `psiphon-tunnel-core` SOCKS per region | Shared `srv.us` subscription + dedicated per-egress `srv.us` hostname |
+| Each verified Riseup country gateway | Isolated namespace → OpenVPN → Riseup gateway | Shared `srv.us` subscription + dedicated per-egress `srv.us` hostname |
 
 Labels identify everything needed to choose a link:
 
@@ -53,6 +58,8 @@ srvus - United States - VLESS-WS-TLS
 srvus - United States - VLESS-WS-TLS-IP
 cloudflared - Japan - VLESS-HTTPUpgrade-TLS
 tunnlgg - South Korea - VLESS-XHTTP-TLS-IP
+srvus - United States - Psiphon - VLESS-WS-TLS
+srvus - France - Riseup - VLESS-WS-TLS-IP
 local - Direct - VLESS-REALITY
 srvus - Japan - VLESS-WS-TLS          # legacy per-country hostname
 ```
@@ -137,6 +144,10 @@ anything changes. Domain links remain usable even if scanning fails.
 | `VPN_SLOT_GUARDIAN_LOCK` | `/run/srvus-vless-node.guardian.lock` | Guardian lock file |
 | `VPN_SLOT_TCP443_POLICY` | `prefer` | Relay TCP/443 policy: `off`, `prefer`, or `require` |
 | `VPN_IPSCAN_EXTRA_IPS` | unset | Optional comma-separated extra candidate IPs to test with the correct SNI/Host |
+| `PSIPHON_ENABLED` | `1` | Enable Psiphon egress provider |
+| `PSIPHON_REGIONS` | `US,DE,NL,CA,GB,FR,JP,SG,CH,AT,SE` | Psiphon egress regions to start and verify |
+| `PSIPHON_BIN` | auto | Override `psiphon-tunnel-core` binary path |
+| `RISEUP_ENABLED` | `1` | Enable Riseup egress provider |
 | `ENHANCED_REALITY_SNI` | `www.microsoft.com` | REALITY spoofed SNI |
 | `ENHANCED_REALITY_DEST` | `<SNI>:443` | REALITY destination |
 | `ENHANCED_CLOUDFLARED_MODE` | `auto` | `off`, `auto`, `quick`, or `named` |
@@ -205,6 +216,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
   vpnslots/
     catalog.py           Dynamic VPN Gate country catalog + canonical country names
     slots.py             Persistent dynamic slot allocation + discovery
+    psiphon.py           Psiphon binary/mirror/config/process engine per region
+    riseup.py            Riseup public EIP/cert API, OpenVPN configs, exit checks
+    providers.py         Shared provider egress-slot discovery
+    geo.py               Multi-endpoint exit IP/country verification via SOCKS
     labels.py            Canonical tunnel/country/protocol labels
     ipscan.py            Clean-IP scanning, IP links and IP health loop
     config.py            Slot configuration and validation
@@ -223,7 +238,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
     public_health.py     Public provider health and self-healing
     verify.py, livecheck.py Verification harnesses
 docs/
-  ARCHITECTURE.md, OPERATIONS.md, PSIPHON.md
+  ARCHITECTURE.md, OPERATIONS.md, PSIPHON.md, RISEUP.md
 tests/                   Unit and isolated integration tests
 .github/                 CI workflow, dependency updates, templates
 Makefile                 Lint, test, operations and verification targets

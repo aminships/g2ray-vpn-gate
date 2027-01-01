@@ -8,6 +8,7 @@ are preserved; new countries receive the lowest free index.
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -23,6 +24,21 @@ from .config import (
 from .state import file_lock, read_dict, write_json
 
 ALLOC_SCHEMA = "slot-allocations-v1"
+_NODE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
+
+
+def normalize_allocation_key(key: str) -> str:
+    value = str(key or "").strip()
+    if len(value) == 2 and value.isalpha():
+        return value.upper()
+    value = value.lower()
+    if not _NODE_KEY_RE.fullmatch(value):
+        raise ValueError(f"invalid slot/node key: {key!r}")
+    if value.startswith(("psiphon-", "riseup-")):
+        suffix = value.split("-", 1)[1]
+        if len(suffix) != 2 or not suffix.isalpha():
+            raise ValueError(f"invalid provider node key: {key!r}")
+    return value
 
 
 def allocation_path(state_root: Path | str = DEFAULT_STATE_ROOT) -> Path:
@@ -38,13 +54,19 @@ def _read_table(path: Path) -> dict:
     used: set[int] = set()
     # Preserve legacy live identities first if present in the table.
     for code, value in countries.items():
-        if not valid_country_code(code):
+        if not isinstance(code, str) or not _NODE_KEY_RE.fullmatch(code):
             continue
         if not isinstance(value, int) or isinstance(value, bool):
             continue
         if not (1 <= value <= MAX_SLOTS) or value in used:
             continue
-        clean[code] = value
+        try:
+            normalized = normalize_allocation_key(code)
+        except ValueError:
+            continue
+        if normalized in clean:
+            continue
+        clean[normalized] = value
         used.add(value)
     return {
         "schema": ALLOC_SCHEMA,
@@ -79,8 +101,8 @@ def allocate_index(
     code: str,
     tcp443_policy: str | None = None,
 ) -> int:
-    code = str(code).strip().upper()
-    if not valid_country_code(code):
+    code = normalize_allocation_key(code)
+    if len(code) == 2 and not valid_country_code(code):
         raise ValueError(f"unsupported country code: {code}")
     path = allocation_path(state_root)
     with file_lock(Path(state_root) / ".alloc.lock"):
@@ -163,5 +185,53 @@ def slot_for_country(
         index,
         state_root=state_root,
         country_name_value=kwargs.pop("country_name_value", None) or country_name(code),
+        **kwargs,
+    )
+
+
+def slot_from_key(
+    key: str,
+    state_root: Path | str = DEFAULT_STATE_ROOT,
+    **kwargs,
+):
+    """Rebuild a SlotConfig from an allocation key (country or provider node)."""
+    key = normalize_allocation_key(key)
+    allocations = load_allocations(state_root)
+    index = allocations.get(key)
+    if index is None:
+        index = allocate_index(state_root, key, kwargs.get("tcp443_policy"))
+    country = key
+    provider = "vpn-gate"
+    node_id = ""
+    provider_label = ""
+    socks_host = ""
+    if key.startswith("psiphon-"):
+        country = key.split("-", 1)[1].upper()
+        provider = "psiphon"
+        node_id = key
+        provider_label = "Psiphon"
+        socks_host = "127.0.0.1"
+    elif key.startswith("riseup-"):
+        country = key.split("-", 1)[1].upper()
+        provider = "riseup"
+        node_id = key
+        provider_label = "Riseup"
+    name = kwargs.pop("country_name_value", None)
+    if not name:
+        try:
+            from .catalog import CatalogClient
+            entry = CatalogClient(state_root=state_root, ttl=0).entry(country)
+            name = entry.name if entry is not None else country_name(country)
+        except Exception:
+            name = country_name(country)
+    return make_slot(
+        country,
+        index,
+        state_root=state_root,
+        country_name_value=name,
+        provider=provider,
+        node_id=node_id,
+        provider_label=provider_label,
+        socks_host=socks_host,
         **kwargs,
     )
