@@ -19,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import direct
+from . import direct, links
 from .api import TCP443_PORT, normalize_protocol
 from .config import DEFAULT_WORKSPACE, SlotConfig
 from .gateway import ensure_credentials, read_hostname
@@ -364,7 +364,30 @@ def check_direct(workspace: Path = DEFAULT_WORKSPACE) -> dict:
 def run_live(slots: list[SlotConfig], out: Path | None = None) -> dict:
     rows = []
     for i, slot in enumerate(slots):
+        if not links._slot_is_healthy(slot, links.DEFAULT_STALE_AFTER):
+            status = read_dict(slot.status_json)
+            row = {
+                "country": slot.country,
+                "skipped": True,
+                "reason": str(status.get("reason") or status.get("state") or "unhealthy"),
+                "hostname_resolves": False,
+                "socks_exit": "",
+                "exit_country": "",
+                "expected_relay": "",
+                "dns_udp": False,
+                "e2e_ttfb_ms": 0,
+                "e2e_mbps": 0.0,
+                "e2e_bytes": 0,
+                "error": "not healthy/fresh",
+                "exit_matches_country": False,
+                "exit_matches_relay": False,
+                "expected_tcp443": False,
+            }
+            rows.append(row)
+            print(f"[live] {slot.country}: SKIP ({row['reason']})", flush=True)
+            continue
         row = check_slot(slot, offset=i * 2)
+        row["skipped"] = False
         row["exit_matches_country"] = row["exit_country"] == slot.country
         row["exit_matches_relay"] = bool(
             row["socks_exit"] and row["expected_relay"]
@@ -394,7 +417,30 @@ def verify_live(
           f"ok={direct_row['ok']} {direct_row['error']}", flush=True)
     rows = []
     for i, slot in enumerate(slots):
+        if not links._slot_is_healthy(slot, links.DEFAULT_STALE_AFTER):
+            status = read_dict(slot.status_json)
+            row = {
+                "country": slot.country,
+                "skipped": True,
+                "reason": str(status.get("reason") or status.get("state") or "unhealthy"),
+                "hostname_resolves": False,
+                "socks_exit": "",
+                "exit_country": "",
+                "expected_relay": "",
+                "dns_udp": False,
+                "e2e_ttfb_ms": 0,
+                "e2e_mbps": 0.0,
+                "e2e_bytes": 0,
+                "error": "not healthy/fresh",
+                "exit_matches_country": False,
+                "exit_matches_relay": False,
+                "expected_tcp443": False,
+            }
+            rows.append(row)
+            print(f"[verify] {slot.country}: SKIP ({row['reason']})", flush=True)
+            continue
         row = check_slot(slot, offset=i * 2)
+        row["skipped"] = False
         row["exit_matches_country"] = row["exit_country"] == slot.country
         row["exit_matches_relay"] = bool(
             row["socks_exit"] and row["expected_relay"]
@@ -409,7 +455,7 @@ def verify_live(
     slots_ok = all(
         row["hostname_resolves"] and row["socks_exit"] and row["dns_udp"]
         and row["exit_matches_country"] and row["e2e_bytes"] >= 500_000
-        for row in rows
+        for row in rows if not row.get("skipped")
     )
     ok = bool(direct_row["ok"] and slots_ok)
     payload = {

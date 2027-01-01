@@ -23,8 +23,8 @@ class AutostartTests(unittest.TestCase):
     def test_entrypoints_use_final_slot_set(self):
         bootstrap = (REPO_ROOT / ".devcontainer" / "bootstrap.sh").read_text()
         supervisor = (REPO_ROOT / ".devcontainer" / "supervisor.sh").read_text()
-        self.assertIn('VPN_SLOT_COUNTRIES-JP,KR,AU', bootstrap)
-        self.assertIn('VPN_SLOT_COUNTRIES-JP,KR,AU', supervisor)
+        self.assertIn('VPN_SLOT_COUNTRIES-auto', bootstrap)
+        self.assertIn('VPN_SLOT_COUNTRIES-auto', supervisor)
         self.assertIn("daemon", supervisor)
 
     def test_supervisor_and_cron_guard_are_installed(self):
@@ -96,7 +96,7 @@ class AutostartTests(unittest.TestCase):
                 "VPN_SLOT_GUARDIAN_LOCK": str(root / "guardian.lock"),
                 "VPN_SLOT_BOOTSTRAP_LOCK": str(root / "bootstrap.lock"),
             })
-            for countries in ("JP,US", "", "JP,KR,AU,US", "JP,JP"):
+            for countries in ("JP,USA", "JP,US,JP", "JP,KR,AU,US,JP"):
                 env["VPN_SLOT_COUNTRIES"] = countries
                 for name in ("bootstrap.sh", "guardian.sh", "supervisor.sh", "verify.sh"):
                     with self.subTest(countries=countries, script=name):

@@ -9,7 +9,7 @@ not supported.
 
 Please use GitHub's private vulnerability reporting:
 
-<https://github.com/amin828763-ops/srvus-vless-node/security/advisories/new>
+<https://github.com/aminships/g2ray-vpn-gate/security/advisories/new>
 
 Do not open a public issue for a suspected vulnerability.
 

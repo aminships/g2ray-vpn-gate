@@ -4,6 +4,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import unquote
 
 from vpnslots import links
 from vpnslots.config import make_slots
@@ -21,7 +22,9 @@ class LinkFileTests(unittest.TestCase):
         self.workspace = Path(self.tmp.name) / "workspace"
         self.workspace.mkdir()
         self.root = Path(self.tmp.name) / "slots"
-        self.slots = make_slots(state_root=self.root, workspace=self.workspace)
+        self.slots = make_slots(
+            "JP,KR,AU", state_root=self.root, workspace=self.workspace,
+        )
         for slot in self.slots:
             slot.ensure()
             links.gateway.ensure_credentials(slot)
@@ -76,9 +79,10 @@ class LinkFileTests(unittest.TestCase):
         path, count = self._write()
         raw = path.read_text(encoding="utf-8")
         self.assertEqual(count, 2)
-        self.assertIn("#srvus-JP", raw)
-        self.assertNotIn("#srvus-KR", raw)
-        self.assertNotIn("#srvus-AU", raw)
+        decoded = unquote(raw)
+        self.assertIn("#srvus - Japan - VLESS-WS-TLS", decoded)
+        self.assertNotIn("South Korea", decoded)
+        self.assertNotIn("Australia", decoded)
 
     def test_stale_or_mismatched_slots_are_omitted(self):
         self._set_slot(self.slots[0], updated=int(time.time()) - 1000)

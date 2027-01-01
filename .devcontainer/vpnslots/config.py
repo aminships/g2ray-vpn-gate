@@ -2,8 +2,10 @@
 
 The engine is configuration-driven: a slot is a country, an isolated namespace,
 and a private set of ports and state files. Nothing is shared between slots
-except the host control plane. The default country set is the three measured
-stable slots and never exceeds the three-country-slot limit used here.
+except the host control plane. Countries are discovered dynamically from the
+VPN Gate catalog; explicit comma-separated country lists remain supported for
+testing. Legacy JP/AU/KR indices are reserved to keep existing live links
+stable.
 """
 
 from __future__ import annotations
@@ -12,11 +14,16 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_COUNTRIES = ("JP", "KR", "AU")
-SUPPORTED_COUNTRIES = ("JP", "KR", "AU")
-# Stable numeric indices preserve live per-slot ports, subnets and state paths.
-COUNTRY_INDEX = {"JP": 1, "AU": 2, "KR": 3}
-MAX_SLOTS = 3
+from .catalog import country_name, valid_country_code
+
+# Dynamic discovery is the default.  These legacy indices are preserved so
+# existing live slots keep their credentials, ports, subnets and hostnames.
+LEGACY_COUNTRY_INDEX = {"JP": 1, "AU": 2, "KR": 3}
+COUNTRY_INDEX = dict(LEGACY_COUNTRY_INDEX)
+DEFAULT_COUNTRIES: tuple[str, ...] = ()
+SUPPORTED_COUNTRIES: tuple[str, ...] = ()
+# One /30 subnet and port block per index -> 253 usable indices per /16.
+MAX_SLOTS = 253
 DEFAULT_STATE_ROOT = Path("/var/lib/vpn-slots")
 # .devcontainer/vpnslots/config.py -> repository root.
 DEFAULT_WORKSPACE = Path(__file__).resolve().parents[2]
@@ -55,20 +62,22 @@ def tcp443_policy_from_env(env: dict[str, str] | None = None) -> str:
     return normalize_tcp443_policy(source.get(TCP443_POLICY_ENV))
 
 
-def _parse_country_list(value: str) -> tuple[str, ...]:
-    countries = tuple(c.strip().upper() for c in value.split(",") if c.strip())
+def _parse_country_list(value: str | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    text = str(value).strip()
+    if not text or text.lower() == "auto":
+        return ()
+    countries = tuple(c.strip().upper() for c in text.split(",") if c.strip())
     if not countries:
-        raise ValueError("at least one country is required")
+        return ()
     if len(set(countries)) != len(countries):
         raise ValueError("duplicate country in slot list")
     if len(countries) > MAX_SLOTS:
         raise ValueError(f"at most {MAX_SLOTS} country slots are supported")
     for country in countries:
-        if country not in SUPPORTED_COUNTRIES:
-            raise ValueError(
-                f"unsupported country code: {country} "
-                f"(supported: {', '.join(SUPPORTED_COUNTRIES)})"
-            )
+        if not valid_country_code(country):
+            raise ValueError(f"unsupported country code: {country}")
     return countries
 
 
@@ -99,6 +108,7 @@ class SlotConfig:
     tcp443_policy: str = DEFAULT_TCP443_POLICY
     workspace: Path = DEFAULT_WORKSPACE
     test_mode: bool = False
+    country_name: str = ""
 
     @property
     def state_root(self) -> Path:
@@ -195,10 +205,13 @@ def make_slot(
     base_ports: dict[str, int] | None = None,
     workspace: Path | str | None = None,
     tcp443_policy: str | None = None,
+    country_name_value: str | None = None,
 ) -> SlotConfig:
-    country = country.upper()
-    if country not in SUPPORTED_COUNTRIES:
+    country = str(country).strip().upper()
+    if not valid_country_code(country):
         raise ValueError(f"unsupported country code: {country}")
+    if not isinstance(index, int) or isinstance(index, bool) or not (1 <= index <= MAX_SLOTS):
+        raise ValueError(f"slot index out of range: {index}")
     policy = normalize_tcp443_policy(
         tcp443_policy if tcp443_policy is not None else tcp443_policy_from_env()
     )
@@ -233,16 +246,30 @@ def make_slot(
         test_mode=test_mode,
         workspace=Path(workspace) if workspace else DEFAULT_WORKSPACE,
         tcp443_policy=policy,
+        country_name=country_name_value or country_name(country),
     )
 
 
 def make_slots(
-    countries: str | tuple[str, ...] = DEFAULT_COUNTRIES,
+    countries: str | tuple[str, ...] | list[str] | None = None,
     **kwargs,
 ) -> list[SlotConfig]:
-    if isinstance(countries, str):
+    if isinstance(countries, str) or countries is None:
         value = countries
     else:
         value = ",".join(countries)
     parsed = _parse_country_list(value)
-    return [make_slot(c, COUNTRY_INDEX[c], **kwargs) for c in parsed]
+    if not parsed:
+        # "auto"/empty means dynamic discovery from the live VPN Gate catalog.
+        from .slots import discover_slots
+        return discover_slots(**kwargs)
+    state_root = kwargs.get("state_root", DEFAULT_STATE_ROOT)
+    from .slots import allocate_index, load_allocations
+    allocations = load_allocations(state_root)
+    result = []
+    for country in parsed:
+        index = allocations.get(country) or COUNTRY_INDEX.get(country)
+        if index is None:
+            index = allocate_index(state_root, country, kwargs.get("tcp443_policy"))
+        result.append(make_slot(country, index, **kwargs))
+    return result

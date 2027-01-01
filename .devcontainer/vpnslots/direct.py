@@ -15,8 +15,10 @@ import subprocess
 import time
 import uuid as uuidlib
 from pathlib import Path
+from urllib.parse import quote
 
 from . import process
+from .labels import make_label
 from .config import DEFAULT_WORKSPACE
 from .credentials import (
     generate_ed25519_key,
@@ -345,7 +347,7 @@ def direct_link(workspace: Path = DEFAULT_WORKSPACE) -> str:
     return (
         f"vless://{uuid_value}@{host}:443?encryption=none&security=tls"
         f"&sni={host}&alpn=http%2F1.1&fp=chrome&type=ws&host={host}"
-        f"&path=%2F{path.lstrip('/')}#Codespace-Direct"
+        f"&path=%2F{path.lstrip('/')}#{quote(make_label('srvus', 'direct', 'legacy-ws'), safe='-._~')}"
     )
 
 

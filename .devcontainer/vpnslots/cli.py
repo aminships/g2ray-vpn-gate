@@ -9,32 +9,67 @@ import sys
 import time
 from pathlib import Path
 
-from . import direct, enhanced, gateway, links, process, public_subscription
+from . import direct, enhanced, gateway, ipscan, links, process, public_subscription
 from .api import fetch_candidates, rank_candidates
+from .catalog import country_name
 from .bans import BanStore
 from .config import (
     DEFAULT_COUNTRIES,
     DEFAULT_STATE_ROOT,
     DEFAULT_WORKSPACE,
     SlotConfig,
+    make_slot,
     make_slots,
 )
+from .slots import load_allocations
 from .daemon import run_daemon
 from .engine import SlotEngine
 from .prober import ProbeResult, probe_candidates
 from .state import write_json
 
 
+def _is_auto_countries(value) -> bool:
+    if value is None:
+        return True
+    return str(value).strip().lower() in ("", "auto")
+
+
+def _slot_kwargs(args) -> dict:
+    return {
+        "state_root": args.state_root,
+        "netns_prefix": args.netns_prefix,
+        "subnet_base": args.subnet_base,
+        "test_mode": args.test_mode,
+        "workspace": args.workspace,
+        "tcp443_policy": getattr(args, "tcp443_policy", None),
+    }
+
+
 def build_slots(args) -> list[SlotConfig]:
-    return make_slots(
-        args.countries,
-        state_root=args.state_root,
-        netns_prefix=args.netns_prefix,
-        subnet_base=args.subnet_base,
-        test_mode=args.test_mode,
-        workspace=args.workspace,
-        tcp443_policy=getattr(args, "tcp443_policy", None),
-    )
+    return make_slots(args.countries, **_slot_kwargs(args))
+
+
+def known_slots(args) -> list[SlotConfig]:
+    """All allocated slots (including inactive legacy/retired identities)."""
+    root = Path(args.state_root)
+    allocations = load_allocations(root)
+    codes = set(allocations)
+    if root.exists():
+        for child in root.iterdir():
+            if child.is_dir() and len(child.name) == 2 and child.name.isalpha():
+                codes.add(child.name.upper())
+    kwargs = _slot_kwargs(args)
+    result = []
+    for code in sorted(codes):
+        index = allocations.get(code)
+        if index is None:
+            continue
+        result.append(make_slot(
+            code, index,
+            country_name_value=country_name(code),
+            **kwargs,
+        ))
+    return result
 
 
 def cmd_render(args) -> int:
@@ -137,6 +172,17 @@ def cmd_ensure(args) -> int:
 
 
 def cmd_daemon(args) -> int:
+    if _is_auto_countries(args.countries):
+        options = _slot_kwargs(args)
+        options.pop("state_root", None)
+        options.pop("workspace", None)
+        return run_daemon(
+            [],
+            workspace=args.workspace,
+            auto_countries=True,
+            state_root=args.state_root,
+            slot_options=options,
+        )
     return run_daemon(build_slots(args), workspace=args.workspace)
 
 
@@ -201,7 +247,7 @@ def cmd_apply(args) -> int:
 
 
 def cmd_stop(args) -> int:
-    slots = build_slots(args)
+    slots = known_slots(args)
     # Stop the supervision chain and daemon first so the supervisor cannot
     # recreate services while the operator is intentionally taking the stack down.
     guardian = Path(__file__).resolve().parents[1] / "guardian.sh"
@@ -313,6 +359,26 @@ def cmd_enhanced_subscription_url(args) -> int:
     return 0
 
 
+def cmd_ip_scan(args) -> int:
+    slots = build_slots(args)
+    root = Path(args.state_root)
+    meta = __import__("json").loads(
+        (enhanced.enhanced_root(root) / "meta.json").read_text(encoding="utf-8")
+    ) if (enhanced.enhanced_root(root) / "meta.json").exists() else {}
+    mappings, changed = ipscan.scan_current(
+        root, args.workspace, slots, meta, force=True,
+    )
+    hosts = {
+        host: {"ip": value.get("ip"), "backups": value.get("backups", [])}
+        for host, value in sorted((mappings.get("hosts") or {}).items())
+    }
+    print(__import__("json").dumps({
+        "changed": changed,
+        "hosts": hosts,
+    }, indent=2))
+    return 0
+
+
 def cmd_verify(args) -> int:
     from .verify import run_verification
     return run_verification(build_slots(args), args)
@@ -330,13 +396,17 @@ def cmd_livecheck(args) -> int:
     ok = all(
         row["hostname_resolves"] and row["socks_exit"] and row["dns_udp"]
         and row.get("exit_matches_country")
-        for row in payload["slots"]
+        for row in payload["slots"] if not row.get("skipped")
     )
     return 0 if ok else 1
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--countries", default=",".join(DEFAULT_COUNTRIES))
+    parser.add_argument(
+        "--countries",
+        default="auto",
+        help="Comma-separated ISO country codes, or 'auto' (default: auto)",
+    )
     parser.add_argument("--state-root", type=Path, default=DEFAULT_STATE_ROOT)
     parser.add_argument("--netns-prefix", default="netns")
     parser.add_argument("--subnet-base", default="10.210.0.0/16")
@@ -427,6 +497,12 @@ def main(argv: list[str] | None = None) -> int:
         help="rotate one view's persisted token before printing URLs",
     )
     p.set_defaults(func=cmd_enhanced_subscription_url)
+
+    p = subs.add_parser(
+        "ip-scan",
+        help="scan all current public domains for clean IPs and refresh mappings",
+    )
+    p.set_defaults(func=cmd_ip_scan)
 
     p = subs.add_parser("verify", help="run the slot isolation and state-machine checklist")
     p.add_argument("--live", action="store_true")

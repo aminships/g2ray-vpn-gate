@@ -13,8 +13,8 @@ import os
 import time
 from pathlib import Path
 
-from . import direct, gateway
-from .config import DEFAULT_WORKSPACE, SlotConfig
+from . import direct, gateway, ipscan
+from .config import DEFAULT_STATE_ROOT, DEFAULT_WORKSPACE, SlotConfig
 from .state import read_dict, write_text
 
 ALL_LINKS_NAME = "ALL-LINKS.txt"
@@ -67,6 +67,8 @@ def all_links(
             continue
         if link.startswith("vless://"):
             lines.append(link)
+    state_root = slots[0].state_root if slots else DEFAULT_STATE_ROOT
+    lines = lines + ipscan.rewrite_links_ips(state_root, lines)
     return lines
 
 

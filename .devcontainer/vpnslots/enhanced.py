@@ -29,7 +29,7 @@ import uuid as uuidlib
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import process, public_artifacts, public_exposure, public_subscription
+from . import ipscan, process, public_artifacts, public_exposure, public_subscription
 from .config import (
     COUNTRY_INDEX,
     DEFAULT_STATE_ROOT,
@@ -38,6 +38,8 @@ from .config import (
     normalize_tcp443_policy,
 )
 from .credentials import new_uuid, valid_uuid
+from .labels import make_label
+from .catalog import country_name
 from .netns import run
 from .state import file_lock, read_dict, read_json, write_json, write_text
 
@@ -446,6 +448,9 @@ def _node_index(node: str, slots: list[SlotConfig]) -> int:
         return 0
     for slot in slots:
         if slot.country.upper() == node.upper():
+            index = getattr(slot, "index", 0)
+            if isinstance(index, int) and not isinstance(index, bool) and index > 0:
+                return index
             return COUNTRY_INDEX.get(slot.country.upper(), 1)
     return 0
 
@@ -1071,6 +1076,7 @@ def _cdn_uri(
     node_paths: dict,
     host: str,
     label: str,
+    address: str | None = None,
 ) -> tuple[str, str]:
     if variant == "ws-tls":
         params = [
@@ -1101,7 +1107,7 @@ def _cdn_uri(
         ]
     else:
         raise ValueError(f"variant {variant} cannot be exposed through public HTTP ingress")
-    return _vless_uri(uuid_value, host, 443, params, label), "tls"
+    return _vless_uri(uuid_value, address or host, 443, params, label), "tls"
 
 
 def _slot_healthy(slot: SlotConfig) -> bool:
@@ -1151,6 +1157,11 @@ def write_enhanced_links(
     cloud_active = bool(cloud_info.get("active"))
     cloud_target = cloud_info.get("target")
     cloud_routes = cloud_info.get("routes") if isinstance(cloud_info.get("routes"), dict) else {}
+    ip_mappings = ipscan.load_mappings(state_root)
+    ip_hosts = (
+        ip_mappings.get("hosts")
+        if isinstance(ip_mappings.get("hosts"), dict) else {}
+    )
     generated = meta.get("generated")
     if isinstance(generated, bool) or not isinstance(generated, (int, float)) or not math.isfinite(generated):
         generated = int(time.time())
@@ -1166,6 +1177,16 @@ def write_enhanced_links(
 
     node_rows: list[dict] = []
     ready_nodes: list[tuple[str, dict, dict]] = []
+    slot_by_node = {slot.country.upper(): slot for slot in slots}
+
+    def _country_for(node: str) -> str:
+        if node == "direct":
+            return "Direct"
+        slot = slot_by_node.get(node.upper())
+        if slot is not None and getattr(slot, "country_name", ""):
+            return slot.country_name
+        return country_name(node)
+
     for node, slot in target_nodes(slots):
         if slot is not None and not _slot_healthy(slot):
             omitted.append({
@@ -1190,9 +1211,12 @@ def write_enhanced_links(
             if not isinstance(port, int) or isinstance(port, bool) or port <= 0:
                 continue
             try:
+                local_label = make_label(
+                    "local", node, variant, country=_country_for(node),
+                )
                 uri, security = _local_uri(
                     variant, entry["uuid"], node_paths, port, reality_info,
-                    f"enhanced-{node.lower()}-{variant}",
+                    local_label,
                 )
             except (KeyError, ValueError) as exc:
                 omitted.append({
@@ -1201,7 +1225,7 @@ def write_enhanced_links(
                     "reason": _sanitize_reason(f"cannot build link: {exc}"),
                 })
                 continue
-            label = f"enhanced-{node.lower()}-{variant}"
+            label = local_label
             node_rows.append({
                 "label": label,
                 "node": node.lower(),
@@ -1212,6 +1236,7 @@ def write_enhanced_links(
                 "port": port,
                 "sni": "localhost" if security == "tls" else reality_info.get("sni", ""),
                 "uri": uri,
+                "ip_variant": False,
             })
             if (
                 cloud_active
@@ -1221,7 +1246,9 @@ def write_enhanced_links(
                 and cloud_routes[variant]
             ):
                 host = _server_name(cloud_routes[variant])
-                cdn_label = f"enhanced-{node.lower()}-{variant}-cdn"
+                cdn_label = make_label(
+                    "cloudflared", node, variant, country=_country_for(node),
+                )
                 try:
                     cdn_uri, cdn_security = _cdn_uri(
                         variant, entry["uuid"], node_paths, host, cdn_label,
@@ -1243,6 +1270,7 @@ def write_enhanced_links(
                     "port": 443,
                     "sni": host,
                     "uri": cdn_uri,
+                    "ip_variant": False,
                 })
 
     public_info = meta.get("public") if isinstance(meta.get("public"), dict) else {}
@@ -1314,7 +1342,9 @@ def write_enhanced_links(
                 })
                 continue
             for node, entry, node_paths in ready_nodes:
-                label = f"{provider}-{node.lower()}-{variant}"
+                label = make_label(
+                    provider, node, variant, country=_country_for(node),
+                )
                 try:
                     uri, security = _cdn_uri(
                         variant, entry["uuid"], node_paths, host, label,
@@ -1338,8 +1368,38 @@ def write_enhanced_links(
                     "port": 443,
                     "sni": host,
                     "uri": uri,
+                    "ip_variant": False,
                 })
                 public_links.append(uri)
+                mapping = ip_hosts.get(host)
+                if isinstance(mapping, dict) and isinstance(mapping.get("ip"), str):
+                    ip_value = mapping["ip"]
+                    ip_label = make_label(
+                        provider, node, variant, country=_country_for(node),
+                        ip=True,
+                    )
+                    try:
+                        ip_uri, ip_security = _cdn_uri(
+                            variant, entry["uuid"], node_paths, host,
+                            ip_label, address=ip_value,
+                        )
+                    except (KeyError, ValueError):
+                        continue
+                    public_rows.append({
+                        "label": ip_label,
+                        "provider": provider,
+                        "node": node.lower(),
+                        "transport": variant,
+                        "security": ip_security,
+                        "exposure": provider,
+                        "host": host,
+                        "connect_host": ip_value,
+                        "port": 443,
+                        "sni": host,
+                        "uri": ip_uri,
+                        "ip_variant": True,
+                    })
+                    public_links.append(ip_uri)
 
     # ENHANCED-LINKS.txt is a pure handoff list: one raw vless:// URI per
     # line, no header/omission comments. Metadata belongs in the JSON manifest.
@@ -1411,6 +1471,7 @@ def write_enhanced_links(
         "public_nodes": public_rows,
         "public_links": public_links,
         "public_link_count": len(public_links),
+        "ip_hosts": sorted(ip_hosts.keys()),
     }
     manifest["public"]["artifacts"] = public_artifacts.write_public_artifacts(
         workspace,
@@ -1629,6 +1690,7 @@ def ensure_enhanced(
     state_root: Path | str | None = None,
     *,
     start: bool = True,
+    scan_ips: bool = True,
     log=print,
 ) -> dict:
     slots = list(slots or [])
@@ -1672,6 +1734,11 @@ def ensure_enhanced(
     meta["cloudflared"] = cloud
     public = public_exposure.public_control(root, slots, meta, start=True)
     meta["public"] = public
+    if scan_ips:
+        try:
+            ipscan.scan_current(state_root, workspace, slots, meta)
+        except Exception as exc:  # noqa: BLE001 - IP scan must not stop stack
+            log(f"[enhanced] clean-IP scan failed: {_sanitize_reason(exc)}")
     _write_json_if_changed(paths["meta"], meta, mode=0o600)
     txt_path, json_path, manifest = write_enhanced_links(
         workspace, slots, state_root, meta=meta,

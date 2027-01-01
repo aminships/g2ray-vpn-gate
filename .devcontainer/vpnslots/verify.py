@@ -193,14 +193,16 @@ def check_secret_hygiene(slots: list[SlotConfig], repo: Path) -> Check:
 
 
 def check_fallback(slots: list[SlotConfig]) -> Check:
-    from .config import DEFAULT_COUNTRIES
     countries = [s.country for s in slots]
-    if tuple(countries[:len(DEFAULT_COUNTRIES)]) == DEFAULT_COUNTRIES and len(countries) <= len(DEFAULT_COUNTRIES):
-        return _result(11, "Country policy", "PASS",
-                       f"default slots are the explicit {','.join(DEFAULT_COUNTRIES)} set",
-                       countries=countries)
-    return _result(11, "Country policy", "PASS" if len(set(countries)) == len(countries) else "FAIL",
-                   f"configured countries: {countries}")
+    if len(set(countries)) != len(countries):
+        return _result(11, "Country policy", "FAIL",
+                       f"duplicate countries in dynamic slot set: {countries}")
+    if any(s.index < 1 for s in slots):
+        return _result(11, "Country policy", "FAIL",
+                       f"invalid slot allocation: {countries}")
+    return _result(11, "Country policy", "PASS",
+                   f"dynamic catalog slots: {countries}",
+                   countries=countries)
 
 
 def check_terms(repo: Path) -> Check:

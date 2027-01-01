@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 API_URL = "https://www.vpngate.net/api/iphone/"
-UA = "srvus-vless-node/1.0 (+https://github.com/amin828763-ops/srvus-vless-node)"
+UA = "g2ray-vpn-gate/1.0 (+https://github.com/aminships/g2ray-vpn-gate)"
 
 
 @dataclass

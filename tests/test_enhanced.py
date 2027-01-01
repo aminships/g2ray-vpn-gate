@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from vpnslots import cli, daemon, enhanced
 from vpnslots.config import make_slots
@@ -204,13 +204,14 @@ class EnhancedRenderTests(EnhancedTestBase):
         self.assertNotIn("FAKE_PRIVATE_KEY", json.dumps(manifest))
         self.assertNotIn("FAKE_PRIVATE_KEY_VALUE", paths["meta"].read_text())
         labels = {node["label"] for node in manifest["nodes"]}
-        self.assertIn("enhanced-direct-ws-tls", labels)
-        self.assertIn("enhanced-direct-xhttp-tls", labels)
+        self.assertIn("local - Direct - VLESS-WS-TLS", labels)
+        self.assertIn("local - Direct - VLESS-XHTTP-TLS", labels)
         self.assertTrue(any(node["transport"] == "reality" for node in manifest["nodes"]))
         self.assertTrue(any(item["variant"] == "quic" for item in manifest["omitted"]))
         self.assertIn("allowInsecure=1", txt)
+        xhttp_label = quote("local - Direct - VLESS-XHTTP-TLS", safe="-._~")
         xhttp_uri = next(
-            line for line in lines if line.endswith("#enhanced-direct-xhttp-tls")
+            line for line in lines if line.endswith(f"#{xhttp_label}")
         )
         xhttp_query = self._link_query(xhttp_uri)
         self.assertEqual(xhttp_query["type"], "xhttp")
@@ -309,34 +310,38 @@ class EnhancedRenderTests(EnhancedTestBase):
             {"srvus", "cloudflared", "tunnlgg"},
         )
         expected_labels = {
-            "srvus-direct-ws-tls",
-            "srvus-direct-grpc-tls",
-            "srvus-direct-httpupgrade-tls",
-            "srvus-direct-xhttp-tls",
-            "cloudflared-direct-ws-tls",
-            "cloudflared-direct-httpupgrade-tls",
-            "tunnlgg-direct-xhttp-tls",
+            "srvus - Direct - VLESS-WS-TLS",
+            "srvus - Direct - VLESS-gRPC-TLS",
+            "srvus - Direct - VLESS-HTTPUpgrade-TLS",
+            "srvus - Direct - VLESS-XHTTP-TLS",
+            "cloudflared - Direct - VLESS-WS-TLS",
+            "cloudflared - Direct - VLESS-HTTPUpgrade-TLS",
+            "tunnlgg - Direct - VLESS-XHTTP-TLS",
         }
         self.assertEqual(
             {node["label"] for node in manifest["public_nodes"]},
             expected_labels,
         )
+        decoded_text = unquote(text)
         for label in expected_labels:
-            self.assertIn(f"#{label}", text)
+            self.assertIn(f"#{label}", decoded_text)
         self.assertIn("@srvus-http.srv.us:443?", text)
         self.assertIn("@srvus-grpc.srv.us:443?", text)
         self.assertIn("@cf-http.trycloudflare.com:443?", text)
         self.assertIn("@th-http.tunnl.gg:443?", text)
         self.assertNotIn("@cf-grpc.trycloudflare.com", text)
         self.assertNotIn("@th-grpc.tunnl.gg", text)
-        self.assertNotIn("cloudflared-direct-grpc-tls", text)
-        self.assertNotIn("cloudflared-direct-xhttp-tls", text)
-        self.assertNotIn("tunnlgg-direct-ws-tls", text)
-        self.assertNotIn("tunnlgg-direct-httpupgrade-tls", text)
-        self.assertNotIn("tunnlgg-direct-grpc-tls", text)
+        self.assertNotIn("cloudflared - Direct - VLESS-gRPC-TLS", decoded_text)
+        self.assertNotIn("cloudflared - Direct - VLESS-XHTTP-TLS", decoded_text)
+        self.assertNotIn("tunnlgg - Direct - VLESS-WS-TLS", decoded_text)
+        self.assertNotIn("tunnlgg - Direct - VLESS-HTTPUpgrade-TLS", decoded_text)
+        self.assertNotIn("tunnlgg - Direct - VLESS-gRPC-TLS", decoded_text)
+        xhttp_label = quote(
+            "tunnlgg - Direct - VLESS-XHTTP-TLS", safe="-._~",
+        )
         xhttp_uri = next(
             line for line in lines
-            if line.endswith("#tunnlgg-direct-xhttp-tls")
+            if line.endswith(f"#{xhttp_label}")
         )
         xhttp_query = self._link_query(xhttp_uri)
         self.assertEqual(xhttp_query["type"], "xhttp")
@@ -375,9 +380,9 @@ class EnhancedRenderTests(EnhancedTestBase):
         self.assertEqual(info["links"]["count"], 10)
         manifest = read_json(self.workspace / "ENHANCED-LINKS.json")
         labels = [node["label"] for node in manifest["nodes"]]
-        self.assertIn("enhanced-jp-ws-tls", labels)
-        self.assertIn("enhanced-direct-ws-tls", labels)
-        self.assertFalse(any("kr" in label for label in labels))
+        self.assertIn("local - Japan - VLESS-WS-TLS", labels)
+        self.assertIn("local - Direct - VLESS-WS-TLS", labels)
+        self.assertFalse(any("South Korea" in label for label in labels))
         self.assertTrue(any(
             item.get("node") == "KR" and "not HEALTHY" in item.get("reason", "")
             for item in manifest["omitted"]

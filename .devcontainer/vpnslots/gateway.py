@@ -17,8 +17,10 @@ import time
 import uuid as uuidlib
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import quote
 
 from . import process
+from .labels import make_label
 from .config import SlotConfig
 from .credentials import (
     generate_ed25519_key,
@@ -35,6 +37,10 @@ from .state import file_lock, read_dict, read_json, write_json, write_text
 STATE_ROOT = Path("/var/lib/vpn-slots")
 LIVE_XRAY = Path("/usr/local/etc/xray/slots.json")
 TUNNEL_HOST_RE = re.compile(r"https://([a-z0-9]+\.srv\.us)")
+
+
+def quote_label(value: str) -> str:
+    return quote(value, safe="-._~")
 
 
 def _slot_secret(slot: SlotConfig, name: str, default: str = "") -> str:
@@ -111,7 +117,7 @@ def make_link(slot: SlotConfig, hostname: str | None = None) -> str:
     return (
         f"vless://{creds['uuid']}@{host}:443?encryption=none&security=tls"
         f"&sni={host}&alpn=http%2F1.1&fp=chrome&type=ws&host={host}"
-        f"&path=%2F{path}#srvus-{slot.country}"
+        f"&path=%2F{path}#{quote_label(make_label('srvus', slot.country, 'legacy-ws', country=slot.country_name or None))}"
     )
 
 

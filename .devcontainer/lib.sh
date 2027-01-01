@@ -8,9 +8,9 @@ validate_country_config() {
   if ! err="$(PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" \
     python3 - "$countries" <<'PY' 2>&1
 import sys
-from vpnslots.config import make_slots
+from vpnslots.config import _parse_country_list
 try:
-    make_slots(sys.argv[1])
+    _parse_country_list(sys.argv[1])
 except ValueError as exc:
     print(exc)
     raise SystemExit(2)

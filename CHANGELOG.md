@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (dynamic multi-country + IP links)
+
+- Dynamic VPN Gate country catalog: every country currently available in the
+  live API is discovered automatically with canonical full country names;
+  hardcoded country lists and the three-slot cap are removed.
+- Persistent slot allocation (`slots.json`) preserving existing JP/AU/KR
+  identities while assigning stable indices/ports/credentials to new countries.
+- Daemon catalog reconciliation: new countries start automatically, missing or
+  zero-candidate countries are retired and removed atomically from all link
+  files, manifests, provider artifacts and subscription payloads.
+- Both exposure paths for every healthy country: shared srv.us-served
+  subscription entries and individual per-country srv.us hostname/tunnel links.
+- Canonical labels with tunnel provider, full country name and protocol
+  (`srvus - United States - VLESS-WS-TLS`), with `-IP` suffix for IP variants.
+- Clean-IP scanner (`ipscan.py`): startup + 30s background scan of every public
+  domain, TLS SNI/Host validation, HTTP/2 fallback for gRPC hosts, backup
+  promotion and automatic link/subscription refresh.
+- IP variant links published alongside domain links in the same subscription
+  views, provider files and `ALL-LINKS.txt`, with existing tokens/URLs stable.
+- Provider provisioning exponential backoff for transient failures (e.g.
+  cloudflared HTTP 429).
+- Psiphon feasibility spike documented in `docs/PSIPHON.md` (GPL-3.0 core
+  requires Psiphon-issued credentials; not enabled or mislabeled).
+- Repository renamed to `g2ray-vpn-gate`; docs, README, descriptions and
+  structure cleaned up.
+
 ### Added
 
 - Unified auto-starting stack: `bootstrap.sh` runs on `postStartCommand` and

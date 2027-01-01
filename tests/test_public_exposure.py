@@ -297,6 +297,21 @@ class PublicNginxConfigTests(unittest.TestCase):
 
 
 class PublicStatusTests(unittest.TestCase):
+
+    def test_provisioning_failure_sets_exponential_backoff(self):
+        entry = {}
+        now = 1000.0
+        public_exposure._record_provision_failure(entry, "HTTP 429", now=now)
+        self.assertEqual(entry["attempts"], 1)
+        self.assertEqual(entry["retry_after"], now + 60)
+        self.assertTrue(public_exposure._in_backoff(entry, now=now + 10))
+        self.assertFalse(public_exposure._in_backoff(entry, now=now + 61))
+        public_exposure._record_provision_failure(entry, "HTTP 429", now=now + 61)
+        self.assertEqual(entry["attempts"], 2)
+        self.assertEqual(entry["retry_after"], now + 61 + 120)
+        for _ in range(10):
+            public_exposure._record_provision_failure(entry, "dead", now=now)
+        self.assertLessEqual(entry["retry_after"] - now, 600)
     def _state(self):
         hosts = {
             "srvus_http": "abc.srv.us",

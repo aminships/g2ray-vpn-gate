@@ -51,7 +51,7 @@ class DirectNodeTests(unittest.TestCase):
         self.assertTrue(link.startswith(f"vless://{UUID}@direct123.srv.us:443?"))
         self.assertIn("type=ws", link)
         self.assertIn("path=%2Fxr-direct-testpath", link)
-        self.assertTrue(link.endswith("#Codespace-Direct"))
+        self.assertTrue(link.endswith("#srvus%20-%20Direct%20-%20VLESS-WS-TLS"))
 
     def test_config_install_uses_json_candidate_suffix(self):
         path = Path(self.tmp.name) / "xray" / "config.json"

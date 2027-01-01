@@ -1,5 +1,5 @@
 {
-  "name": "srvus-vless-node",
+  "name": "g2ray-vpn-gate",
   "build": {
     "dockerfile": "Dockerfile"
   },

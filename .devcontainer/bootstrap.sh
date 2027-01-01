@@ -14,7 +14,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/.." && pwd)"
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-COUNTRIES="${VPN_SLOT_COUNTRIES-JP,KR,AU}"
+COUNTRIES="${VPN_SLOT_COUNTRIES-auto}"
 STATE_ROOT="${VPN_SLOT_STATE_ROOT:-/var/lib/vpn-slots}"
 TCP443_POLICY="${VPN_SLOT_TCP443_POLICY:-prefer}"
 LOCK="${VPN_SLOT_LOCK:-/run/srvus-vless-node.lock}"

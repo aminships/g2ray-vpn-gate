@@ -828,6 +828,28 @@ def _channel_entry(pdata: dict, channel: str) -> dict:
     return entry
 
 
+def _in_backoff(entry: dict, now: float | None = None) -> bool:
+    try:
+        retry_after = float(entry.get("retry_after") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    current = time.time() if now is None else now
+    return current < retry_after
+
+
+def _record_provision_failure(entry: dict, reason: str, now: float | None = None) -> None:
+    current = time.time() if now is None else now
+    try:
+        attempts = int(entry.get("attempts") or 0) + 1
+    except (TypeError, ValueError):
+        attempts = 1
+    attempts = max(1, min(attempts, 10))
+    entry["attempts"] = attempts
+    entry["retry_after"] = current + min(60.0 * (2 ** (attempts - 1)), 600.0)
+    if reason:
+        entry["reason"] = reason
+
+
 def _read_state(paths: dict[str, Path]) -> dict:
     state = read_dict(paths["state"])
     return state if isinstance(state, dict) else {}
@@ -1184,7 +1206,14 @@ def public_control(
                         _refresh_channel_host(paths, "srvus", channel, entry)
                         if entry["host"]:
                             entry["reason"] = ""
+                            entry["attempts"] = 0
+                            entry["retry_after"] = 0
                 else:
+                    entries = [_channel_entry(pdata, c) for c in required]
+                    if entries and _in_backoff(entries[0]):
+                        for entry in entries:
+                            entry["reason"] = entry.get("reason") or "tunnel restart backoff"
+                        continue
                     if pid and _provider_alive("srvus", pid, paths, "http"):
                         process.terminate_pids([pid])
                     new_pid = _spawn_provider_channel(
@@ -1215,6 +1244,13 @@ def public_control(
                     _refresh_channel_host(paths, provider, channel, entry)
                     if entry.get("host"):
                         entry["reason"] = ""
+                        entry["attempts"] = 0
+                        entry["retry_after"] = 0
+                    continue
+                if _in_backoff(entry):
+                    entry["pid"] = 0
+                    entry["host"] = ""
+                    entry["reason"] = entry.get("reason") or "tunnel restart backoff"
                     continue
                 if (
                     pid and not isinstance(pid, bool)
@@ -1243,17 +1279,22 @@ def public_control(
                     if not _provider_alive(provider, pid, paths, channel):
                         entry["pid"] = 0
                         entry["host"] = ""
-                        entry["reason"] = (
+                        _record_provision_failure(
+                            entry,
                             _log_reason(_provider_log(paths, provider, channel))
-                            or "tunnel process exited"
+                            or "tunnel process exited",
                         )
                         continue
                     if entry.get("host"):
+                        entry["attempts"] = 0
+                        entry["retry_after"] = 0
                         continue
                     host = _scan_provider_host(paths, provider, channel)
                     if host:
                         entry["host"] = host
                         entry["reason"] = ""
+                        entry["attempts"] = 0
+                        entry["retry_after"] = 0
                     else:
                         waiting = True
             if not waiting:

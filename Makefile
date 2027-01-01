@@ -1,12 +1,12 @@
 SHELL := /bin/bash
 DEVCONTAINER_DIR := .devcontainer
 SHELL_SCRIPTS := $(wildcard $(DEVCONTAINER_DIR)/*.sh)
-SLOT_COUNTRIES ?= JP,KR,AU
+SLOT_COUNTRIES ?= auto
 TCP443_POLICY ?= prefer
 SLOT_PY := PYTHONPATH=$(DEVCONTAINER_DIR) python3 -m vpnslots --countries $(SLOT_COUNTRIES) --tcp443-policy $(TCP443_POLICY)
 
 .DEFAULT_GOAL := help
-.PHONY: help lint test start run stop verify links status logs build slots-render slots-probe slots-run slots-status slots-verify slots-livecheck slots-links enhanced-render enhanced-apply enhanced-links enhanced-status enhanced-verify enhanced-subscription-url
+.PHONY: help lint test start run stop verify links status logs build slots-render slots-probe slots-run slots-status slots-verify slots-livecheck slots-links enhanced-render enhanced-apply enhanced-links enhanced-status enhanced-verify enhanced-subscription-url ip-scan
 
 help:
 	@printf '%s\n' 'Targets:'
@@ -33,7 +33,8 @@ help:
 		'enhanced-links' 'Refresh ENHANCED-LINKS/.json, ENHANCED-PUBLIC-LINKS.txt and per-provider artifacts' \
 		'enhanced-status' 'Show enhanced/public tunnel status' \
 		'enhanced-verify' 'Verify enhanced isolation, public links and loopback smoke' \
-		'enhanced-subscription-url' 'Print private srv.us subscription URLs (SUB_ROTATE=<view> to rotate)'
+		'enhanced-subscription-url' 'Print private srv.us subscription URLs (SUB_ROTATE=<view> to rotate)' \
+		'ip-scan' 'Scan all current public domains for clean IPs and refresh IP links'
 
 lint:
 	@for f in $(SHELL_SCRIPTS); do bash -n "$$f"; done
@@ -105,5 +106,8 @@ enhanced-verify:
 enhanced-subscription-url:
 	$(SLOT_PY) enhanced-subscription-url $(if $(SUB_ROTATE),--rotate $(SUB_ROTATE),)
 
+ip-scan:
+	$(SLOT_PY) ip-scan
+
 build:
-	docker build -t srvus-vless-node:dev $(DEVCONTAINER_DIR)
+	docker build -t g2ray-vpn-gate:dev $(DEVCONTAINER_DIR)

@@ -47,8 +47,10 @@ _SECRET_MARKERS = (
     "PRIVATE KEY", "privateKey", "private_key", "TUNNEL_TOKEN",
     "allowInsecure", "vless://",
 )
-# Canonical node order is independent of the slot list / config order.
-_NODE_ORDER = ("direct", "jp", "au", "kr")
+# Stable ordering: direct first, legacy live nodes in their historical order,
+# then every other discovered country alphabetically.  No active country is
+# ever omitted; retired countries disappear automatically.
+_LEGACY_NODE_ORDER = ("direct", "jp", "au", "kr")
 
 
 def artifact_paths(workspace: Path | str) -> dict[str, Path]:
@@ -132,8 +134,8 @@ def node_order(manifest: dict) -> list[str]:
         node = row.get("node")
         if isinstance(node, str) and node and node not in seen:
             seen.append(node)
-    ordered = [node for node in _NODE_ORDER if node in seen]
-    ordered.extend(node for node in seen if node not in _NODE_ORDER)
+    ordered = [node for node in _LEGACY_NODE_ORDER if node in seen]
+    ordered.extend(sorted(node for node in seen if node not in _LEGACY_NODE_ORDER))
     return ordered or ["direct"]
 
 
@@ -159,6 +161,8 @@ def ordered_provider_rows(manifest: dict) -> dict[str, list[dict]]:
         selected.sort(key=lambda row: (
             node_index.get(row.get("node"), len(nodes)),
             variant_index.get(row.get("transport"), len(variant_index)),
+            1 if row.get("ip_variant") else 0,
+            str(row.get("label", "")),
         ))
         result[provider] = selected
     return result
@@ -206,6 +210,7 @@ def _provider_metadata(
     return {
         "file": PROVIDER_FILES[provider],
         "count": len(rows),
+        "ip_count": sum(1 for row in rows if row.get("ip_variant")),
         "variants": variants,
         "required_channels": [
             channel for channel in public_exposure.required_channels(
@@ -246,15 +251,22 @@ def build_metadata(
             manifest, provider, rows_by_provider[provider], health,
         )
     total = sum(len(rows) for rows in rows_by_provider.values())
-    expected = 0
+    expected_domain = 0
+    expected_ip = 0
     for provider in public_exposure.PROVIDERS:
         info = providers[provider]
-        expected += len(nodes) * len(info["variants"])
+        expected_domain += len(nodes) * len(info["variants"])
+        expected_ip += int(info.get("ip_count") or 0)
+    expected = expected_domain + expected_ip
     return {
         "schema": ARTIFACT_SCHEMA,
         "generated": int(manifest.get("generated") or 0),
         "nodes": nodes,
         "total_links": total,
+        "domain_links": total - expected_ip,
+        "ip_links": expected_ip,
+        "expected_domain_links": expected_domain,
+        "expected_ip_links": expected_ip,
         "expected_links": expected,
         "provider_matrix": {
             provider: list(public_exposure.PROVIDER_VARIANTS[provider])

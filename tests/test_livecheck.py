@@ -90,6 +90,48 @@ class LivecheckTests(unittest.TestCase):
                 self.assertEqual(row["e2e_mbps"], 0.0)
                 self.assertFalse(row["dns_udp"])
 
+    def test_verify_live_skips_unhealthy_countries_and_checks_healthy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            ws.mkdir()
+            healthy = make_slot("JP", 1, state_root=root, workspace=ws)
+            empty = make_slot("TH", 4, state_root=root, workspace=ws)
+            for slot in (healthy, empty):
+                slot.ensure()
+            write_json(empty.status_json, {
+                "country": "TH", "state": "FAIL_CLOSED",
+                "reason": "probe produced no results",
+            })
+            good_row = {
+                "country": "JP", "hostname_resolves": True, "socks_exit": "1.2.3.4",
+                "exit_country": "JP", "expected_relay": "1.2.3.4",
+                "dns_udp": True, "e2e_ttfb_ms": 10, "e2e_mbps": 5.0,
+                "e2e_bytes": 2000000, "error": "", "expected_tcp443": False,
+            }
+            with mock.patch.object(
+                livecheck, "check_direct",
+                return_value={"ok": True, "hostname_resolves": True,
+                              "hostname": "x", "exit_ip": "1", "exit_org": "o",
+                              "baseline_ip": "1", "error": ""},
+            ), mock.patch.object(
+                livecheck, "check_slot", return_value=dict(good_row),
+            ), mock.patch.object(
+                livecheck.links, "_slot_is_healthy",
+                side_effect=lambda slot, _: slot.country == "JP",
+            ):
+                payload, ok = livecheck.verify_live(
+                    [healthy, empty], workspace=ws,
+                    out=root / "live.json",
+                )
+            self.assertTrue(ok)
+            by_country = {row["country"]: row for row in payload["slots"]}
+            self.assertFalse(by_country["JP"].get("skipped"))
+            self.assertTrue(by_country["TH"]["skipped"])
+            self.assertIn("probe produced no results", by_country["TH"]["reason"])
+            saved = json.loads((root / "live.json").read_text())
+            self.assertTrue(saved["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
