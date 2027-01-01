@@ -706,6 +706,50 @@ def _ssh_common(key: Path, known: Path) -> list[str]:
     ]
 
 
+def _orphan_provider_pids(
+    paths: dict[str, Path], provider: str, channel: str,
+) -> list[int]:
+    """Find provider processes owned by this state tree that lost pid state."""
+    markers: list[str] = []
+    if provider == "srvus":
+        markers = [str(paths["srvus_key"]), "srv.us"]
+    elif provider == "tunnlgg":
+        key = paths["tunnl_http_key" if channel == "http" else "tunnl_grpc_key"]
+        markers = [str(key), "proxy.tunnl.gg"]
+    elif provider == "cloudflared":
+        markers = [
+            "cloudflared",
+            f"127.0.0.1:{CLOUDFLARED_METRICS_PORTS.get(channel, 0)}",
+        ]
+    if not markers:
+        return []
+    found = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == os.getpid():
+            continue
+        try:
+            raw = Path(f"/proc/{entry}/cmdline").read_bytes()
+        except OSError:
+            continue
+        cmd = raw.replace(b"\0", b" ").decode("utf-8", "replace")
+        if all(marker in cmd for marker in markers):
+            found.append(pid)
+    return found
+
+
+def _reap_orphans(paths: dict[str, Path], provider: str, channel: str) -> None:
+    pids = _orphan_provider_pids(paths, provider, channel)
+    if pids:
+        process.terminate_pids(pids)
+
+
 def _spawn_provider_channel(
     provider: str,
     channel: str,
@@ -714,6 +758,7 @@ def _spawn_provider_channel(
     *,
     channels: list[str] | None = None,
 ) -> int:
+    _reap_orphans(paths, provider, channel)
     if provider == "srvus":
         _ensure_known_host(paths["srvus_known"])
         wanted = list(channels) if channels is not None else [channel]
@@ -994,6 +1039,9 @@ def _build_status(
 def _stop_processes(paths: dict[str, Path], state: dict) -> int:
     stopped = 0
     pids: list[int] = []
+    for provider in PROVIDERS:
+        for channel in PROVIDER_CHANNELS:
+            pids.extend(_orphan_provider_pids(paths, provider, channel))
     ng = state.get("nginx") if isinstance(state.get("nginx"), dict) else {}
     ng_pid = ng.get("pid")
     if isinstance(ng_pid, int) and not isinstance(ng_pid, bool) and _nginx_alive(ng_pid, paths["nginx_conf"]):
